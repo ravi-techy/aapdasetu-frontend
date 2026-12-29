@@ -41,9 +41,9 @@ export const getStockIssue = (id) =>
   get("/api/inventory/issues/get.php", { id });
 
 /**
- * Update a stock issue (e.g. change storage_location or remarks).
+ * Update a stock issue's remarks.
  * @param {number|string} id
- * @param {{ storage_location?: string, remarks?: string }} data
+ * @param {{ remarks?: string }} data
  */
 export const updateStockIssue = (id, data) =>
   patch(`/api/inventory/issues/update.php?id=${id}`, data);
@@ -54,3 +54,18 @@ export const updateStockIssue = (id, data) =>
  */
 export const deleteStockIssue = (id) =>
   del(`/api/inventory/issues/delete.php?id=${id}`);
+
+/**
+ * Get the registered storage location for a selected district user.
+ *
+ * Endpoint: /api/inventory/issues/storage_location.php
+ *
+ * The backend identifies the district through the selected
+ * district user's linked_id.
+ *
+ * @param {number|string} userId - ID from the users table
+ */
+export const getDistrictStorageLocation = (userId) =>
+  get("/api/inventory/issues/storage_location.php", {
+    user_id: userId,
+  });

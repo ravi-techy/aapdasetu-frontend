@@ -1,9 +1,6 @@
-import React, {
-  useState,
-  useEffect,
-  useCallback,
-} from "react";
 
+import { useState, useEffect, useCallback, useRef } from "react";
+import { listAllDistricts } from "../../services/districtService";
 import {
   listAgencies,
   createAgency,
@@ -12,6 +9,7 @@ import {
   approveAgency,
   rejectAgency,
   generateAgencyCredentials,
+  getAgency,
 } from "../../services";
 
 import {
@@ -20,166 +18,309 @@ import {
   X,
   Download,
   RefreshCw,
-  Trash2,
   CheckCircle2,
   XCircle,
   KeyRound,
+  RotateCcw,
+  Power,
   ChevronDown,
   Pencil,
-  Check,
   FileSpreadsheet,
   FileText,
   FileType,
+  Eye,
+  Search,
 } from "lucide-react";
+import { useAuth } from "../../context/AuthContext";
+import {
+  canManageUserAccounts,
+  getUserDistrictId,
+  getUserRole,
+} from "../../utils/roles";
 
 import * as XLSX from "xlsx";
-import jsPDF from "jspdf";
-import autoTable from "jspdf-autotable";
+import {
+  downloadStyledPdf,
+  downloadStyledXlsx,
+} from "../../utils/tableExport";
 
 const STATUS_STYLES = {
-  pending_approval:
-    "bg-yellow-100 text-yellow-700",
-  active:
-    "bg-green-100 text-green-700",
-  inactive:
-    "bg-slate-100 text-slate-500",
+  pending_approval: "bg-yellow-100 text-yellow-700",
+  active: "bg-green-100 text-green-700",
+  inactive: "bg-slate-100 text-slate-500",
 };
+
+const AGENCIES_PER_PAGE = 10;
 
 const EMPTY_FORM = {
   name: "",
-  type: "ngo",
+  ngo_type: "ngo",
+  organization_registration_no: "",
+  district_id: "",
   contact_person: "",
   phone: "",
+  emergency_no: "",
   email: "",
-  address: "",
+  house_no: "",
+  address_line1: "",
+  address_line2: "",
+  police_station: "",
+  pin_code: "",
 };
 
 const EMPTY_CRED = {
   email: "",
   password: "",
+  confirmPassword: "",
+};
+
+const getAgencyType = (agency) => agency?.ngo_type || agency?.type || "NGO";
+
+const getAgencyAddress = (agency) => {
+  const addressLines = [
+    agency?.house_no,
+    agency?.address_line1,
+    agency?.address_line2,
+    agency?.police_station,
+    agency?.pin_code,
+  ].filter(Boolean);
+
+  return (
+    agency?.address ||
+    agency?.full_address ||
+    agency?.office_address ||
+    agency?.registered_address ||
+    agency?.location ||
+    agency?.contact_address ||
+    addressLines.join(", ") ||
+    "Not provided"
+  );
+};
+
+const getAgencyFormError = (error, fallback) => {
+  const data = error?.data;
+  const backendMessage =
+    data && typeof data === "object" ? data.message || data.error : "";
+  const validationErrors = data?.errors;
+
+  if (validationErrors && typeof validationErrors === "object") {
+    const details = Object.entries(validationErrors)
+      .map(([field, messages]) =>
+        `${field}: ${
+          Array.isArray(messages) ? messages.join(", ") : String(messages)
+        }`
+      )
+      .join("; ");
+    if (details) return `${backendMessage || fallback}: ${details}`;
+  }
+
+  return backendMessage || error?.message || fallback;
 };
 
 const hasAgencyCredentials = (agency) => {
-  const storedCredential =
-    localStorage.getItem(
-      `agency-credentials-${agency.id}`
-    );
+  const storedCredential = localStorage.getItem(
+    `agency-credentials-${agency.id}`
+  );
 
   return Boolean(
     agency.user_id ||
       agency.userId ||
+      agency.login_user_id ||
       agency.credentials_issued ||
+      String(agency.credential_status || "").toLowerCase() === "issued" ||
       storedCredential
   );
 };
 
 function Ngo() {
-  const [agencies, setAgencies] =
-    useState([]);
+  const { user: currentUser } = useAuth();
+  const currentUserRole = getUserRole(currentUser);
+  const canEditAgency = ["super_admin", "admin", "district"].includes(
+    currentUserRole
+  );
+  const canReassignDistrict = ["super_admin", "admin"].includes(
+    currentUserRole
+  );
+  const districtUserDistrictId = getUserDistrictId(currentUser);
+  const canManageAccounts = canManageUserAccounts(currentUser);
+  const canEditAgencyRecord = (agency) =>
+    canEditAgency &&
+    (currentUserRole !== "district" ||
+      (districtUserDistrictId != null &&
+        String(agency?.district_id ?? agency?.district?.id) ===
+          String(districtUserDistrictId)));
+  const [agencies, setAgencies] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [view, setView] = useState("list");
+  const [selectedAgencyId, setSelectedAgencyId] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [originalForm, setOriginalForm] = useState(EMPTY_FORM);
+  const [filterStatus, setFilterStatus] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [page, setPage] = useState(1);
+  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
+  const [credModal, setCredModal] = useState(null);
+  const [cred, setCred] = useState(EMPTY_CRED);
+  const [credSubmitting, setCredSubmitting] = useState(false);
+  const [viewAgency, setViewAgency] = useState(null);
+  const [viewLoading, setViewLoading] = useState(false);
+  const [rejectModal, setRejectModal] = useState(null);
+  const [rejectNote, setRejectNote] = useState("");
+  const [districts, setDistricts] = useState([]);
+  const [districtsLoading, setDistrictsLoading] = useState(false);
+  const formSectionRef = useRef(null);
 
-  const [loading, setLoading] =
-    useState(true);
 
-  const [submitting, setSubmitting] =
-    useState(false);
+  const fetchAgencies = useCallback(async () => {
+  setLoading(true);
+  setError("");
 
-  const [error, setError] =
-    useState("");
+  try {
+    const res = await listAgencies();
 
-  const [success, setSuccess] =
-    useState("");
+    const list =
+      res?.data?.agencies ??
+      res?.data?.items ??
+      res?.data?.data?.agencies ??
+      res?.data?.data?.items ??
+      res?.data?.data ??
+      res?.data ??
+      [];
 
-  const [showForm, setShowForm] =
-    useState(false);
+    if (!Array.isArray(list)) {
+      throw new Error("Invalid agencies response from server.");
+    }
 
-  const [form, setForm] =
-    useState(EMPTY_FORM);
+    setAgencies(list);
+  } catch (err) {
+    setError(err.message || "Failed to load agencies.");
+  } finally {
+    setLoading(false);
+  }
+}, []);
 
-  const [filterStatus, setFilterStatus] =
-    useState("");
+const fetchDistricts = useCallback(async () => {
+  if (districts.length > 0) return;
 
-  // Download dropdown
-  const [showDownloadMenu, setShowDownloadMenu] =
-    useState(false);
+  setDistrictsLoading(true);
 
-  // Inline edit
-  const [editId, setEditId] =
-    useState(null);
+  try {
+    const res = await listAllDistricts({ page: 1, per_page: 100 });
 
-  const [editData, setEditData] =
-    useState({});
+    const list =
+      res?.data?.items ??
+      res?.data?.data?.districts ??
+      res?.data?.data?.items ??
+      res?.data?.data ??
+      res?.data ??
+      [];
 
-  // Credential modal
-  const [credModal, setCredModal] =
-    useState(null);
+    setDistricts(Array.isArray(list) ? list : []);
+  } catch (err) {
+    setError(err.message || "Failed to load districts.");
+  } finally {
+    setDistrictsLoading(false);
+  }
+}, [districts.length]);
 
-  const [cred, setCred] =
-    useState(EMPTY_CRED);
+const getDistrictName = (agency) => {
+  if (agency.district?.name) return agency.district.name;
+  if (agency.district?.district_name) return agency.district.district_name;
+  if (agency.district_name) return agency.district_name;
+  if (typeof agency.district === "string") return agency.district;
 
-  const [credSubmitting, setCredSubmitting] =
-    useState(false);
-
-  // Reject modal
-  const [rejectModal, setRejectModal] =
-    useState(null);
-
-  const [rejectNote, setRejectNote] =
-    useState("");
-
-  const fetchAgencies = useCallback(
-    async () => {
-      setLoading(true);
-      setError("");
-
-      try {
-        const params = {
-          page: 1,
-          per_page: 50,
-        };
-
-        if (filterStatus) {
-          params.status = filterStatus;
-        }
-
-        const res =
-          await listAgencies(params);
-
-        setAgencies(
-          res?.data?.agencies ??
-            res?.data ??
-            []
-        );
-      } catch (err) {
-        setError(
-          err.message ||
-            "Failed to load agencies"
-        );
-      } finally {
-        setLoading(false);
-      }
-    },
-    [filterStatus]
+  const district = districts.find(
+    (d) =>
+      String(d.id) ===
+      String(agency.district_id ?? agency.district?.id)
   );
 
+  return district?.name || district?.district_name || "—";
+};
+
+ useEffect(() => {
+  fetchAgencies();
+}, [fetchAgencies]);
+
   useEffect(() => {
-    fetchAgencies();
-  }, [fetchAgencies]);
+    if (view !== "list") {
+      formSectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }
+  }, [view]);
+
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+
+  const filteredAgencies = agencies.filter((agency) => {
+    const matchesStatus =
+      !filterStatus ||
+      String(agency.status || "").toLowerCase() === filterStatus;
+    const matchesSearch =
+      !normalizedSearch ||
+      [
+        agency.name,
+        agency.type,
+        agency.ngo_type,
+        agency.organization_registration_no,
+        agency.contact_person,
+        agency.phone,
+        agency.email,
+        agency.emergency_no,
+        agency.address,
+        agency.status,
+      ]
+        .filter(Boolean)
+        .some((value) =>
+          String(value).toLowerCase().includes(normalizedSearch)
+        );
+
+    return matchesStatus && matchesSearch;
+  });
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredAgencies.length / AGENCIES_PER_PAGE)
+  );
+  const currentPage = Math.min(page, totalPages);
+  const paginatedAgencies = filteredAgencies.slice(
+    (currentPage - 1) * AGENCIES_PER_PAGE,
+    currentPage * AGENCIES_PER_PAGE
+  );
 
   const handleChange = (e) => {
     setForm((prev) => ({
       ...prev,
-      [e.target.name]:
-        e.target.value,
+      [e.target.name]: e.target.value,
     }));
   };
 
   const resetForm = () => {
-    setForm(EMPTY_FORM);
-    setShowForm(false);
+    setForm({ ...EMPTY_FORM });
+    setOriginalForm({ ...EMPTY_FORM });
+    setSelectedAgencyId(null);
+    setView("list");
+    setError("");
+    setSuccess("");
   };
 
-  const handleCreate = async (e) => {
+  const openCreateForm = async () => {
+    if (!canManageAccounts) return;
+    setForm({ ...EMPTY_FORM });
+    setOriginalForm({ ...EMPTY_FORM });
+    setSelectedAgencyId(null);
+    setView("create");
+    setError("");
+    setSuccess("");
+    await fetchDistricts();
+  };
+
+  const handleFormSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
 
     if (
       !form.name.trim() ||
@@ -194,718 +335,642 @@ function Ngo() {
 
     setSubmitting(true);
     setError("");
-    setSuccess("");
+    if (view === "create") setSuccess("");
 
     try {
-      const payload = {
-        name: form.name.trim(),
-        type: form.type,
-        contact_person:
-          form.contact_person.trim(),
-        phone: form.phone.trim(),
+      if (view === "edit" && selectedAgencyId != null) {
+        const agency = agencies.find(
+          (item) => String(item.id) === String(selectedAgencyId)
+        );
+        if (!agency || !canEditAgencyRecord(agency)) {
+          throw new Error("You do not have permission to update this NGO.");
+        }
 
-        ...(form.email && {
-          email: form.email.trim(),
-        }),
+        const payload = {};
+        [
+          "name",
+          "ngo_type",
+          "organization_registration_no",
+          "contact_person",
+          "phone",
+          "emergency_no",
+          "email",
+          "house_no",
+          "address_line1",
+          "address_line2",
+          "police_station",
+          "pin_code",
+        ].forEach((field) => {
+          const value = String(form[field] ?? "").trim();
+          const originalValue = String(originalForm[field] ?? "").trim();
+          if (value !== originalValue) payload[field] = value;
+        });
 
-        ...(form.address && {
-          address: form.address.trim(),
-        }),
-      };
+        if (
+          canReassignDistrict &&
+          String(form.district_id ?? "") !==
+            String(originalForm.district_id ?? "")
+        ) {
+          payload.district_id = form.district_id
+            ? Number(form.district_id)
+            : null;
+        }
 
-      const res =
-        await createAgency(payload);
+        if (Object.keys(payload).length === 0) {
+          setError("No changes to save.");
+          return;
+        }
 
-      setAgencies((prev) => [
-        res.data,
-        ...prev,
-      ]);
+        const response = await updateAgency(selectedAgencyId, payload);
+        if (response?.success === false) {
+          throw new Error(response.message || "Failed to update NGO.");
+        }
+        setSuccess(`NGO "${form.name.trim()}" updated successfully.`);
+      } else {
+        const address = [
+          form.house_no,
+          form.address_line1,
+          form.address_line2,
+          form.police_station,
+          form.pin_code,
+        ]
+          .map((value) => value.trim())
+          .filter(Boolean)
+          .join(", ");
+        const payload = {
+          name: form.name.trim(),
+          type: form.ngo_type === "govt" ? "government" : form.ngo_type,
+          contact_person: form.contact_person.trim(),
+          phone: form.phone.trim(),
+          ...(form.email.trim() && { email: form.email.trim() }),
+          ...(form.emergency_no.trim() && {
+            emergency_no: form.emergency_no.trim(),
+          }),
+          ...(form.organization_registration_no.trim() && {
+            organization_registration_no:
+              form.organization_registration_no.trim(),
+          }),
+          ...(form.district_id && {
+            district_id: Number(form.district_id),
+          }),
+          ...(address && { address }),
+          ...Object.fromEntries(
+            [
+              "house_no",
+              "address_line1",
+              "address_line2",
+              "police_station",
+              "pin_code",
+            ]
+              .filter((field) => form[field].trim())
+              .map((field) => [field, form[field].trim()])
+          ),
+        };
+        const response = await createAgency(payload);
+        if (response?.success === false) {
+          throw new Error(response.message || "Failed to create NGO.");
+        }
+        setSuccess(`NGO "${form.name.trim()}" registered successfully.`);
+      }
 
-      setSuccess(
-        `Agency "${res.data.name}" submitted. Pending Super Admin approval.`
-      );
-
-      resetForm();
+      setView("list");
+      setSelectedAgencyId(null);
+      setForm({ ...EMPTY_FORM });
+      setOriginalForm({ ...EMPTY_FORM });
+      await fetchAgencies();
     } catch (err) {
       setError(
-        err.message ||
-          "Failed to create agency"
+        getAgencyFormError(
+          err,
+          view === "edit" ? "Failed to update NGO." : "Failed to create NGO."
+        )
       );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleApprove = async (
-    id,
-    name
-  ) => {
-    if (
-      !window.confirm(
-        `Approve agency "${name}"?`
-      )
-    ) {
+  const handleApprove = async (id, name) => {
+    if (!window.confirm(`Approve agency "${name}"?`)) {
       return;
     }
 
+    setError("");
+    setSuccess("");
+
     try {
-      const res =
-        await approveAgency(id);
+      const res = await approveAgency(id);
 
       setAgencies((prev) =>
-        prev.map((a) =>
-          a.id === id
+        prev.map((agency) =>
+          agency.id === id
             ? {
-                ...a,
-                status:
-                  res.data?.status ??
-                  "active",
+                ...agency,
+                status: res.data?.status ?? "active",
               }
-            : a
+            : agency
         )
       );
 
-      setSuccess(
-        `"${name}" approved successfully.`
-      );
+      setSuccess(`"${name}" approved successfully.`);
     } catch (err) {
-      setError(
-        err.message ||
-          "Failed to approve agency"
-      );
+      setError(err.message || "Failed to approve agency");
     }
   };
 
-  const openRejectModal = (a) => {
+  const openRejectModal = (agency) => {
     setRejectModal({
-      id: a.id,
-      name: a.name,
+      id: agency.id,
+      name: agency.name,
     });
-
     setRejectNote("");
+    setError("");
   };
 
   const handleReject = async () => {
     if (!rejectModal) return;
 
+    setError("");
+    setSuccess("");
+
     try {
-      const res =
-        await rejectAgency(
-          rejectModal.id,
-          rejectNote.trim()
-        );
+      const res = await rejectAgency(
+        rejectModal.id,
+        rejectNote.trim()
+      );
 
       setAgencies((prev) =>
-        prev.map((a) =>
-          a.id === rejectModal.id
+        prev.map((agency) =>
+          agency.id === rejectModal.id
             ? {
-                ...a,
-                status:
-                  res.data?.status ??
-                  "inactive",
+                ...agency,
+                status: res.data?.status ?? "inactive",
               }
-            : a
+            : agency
         )
       );
 
-      setSuccess(
-        `"${rejectModal.name}" rejected.`
-      );
-
+      setSuccess(`"${rejectModal.name}" rejected.`);
       setRejectModal(null);
     } catch (err) {
-      setError(
-        err.message ||
-          "Failed to reject agency"
-      );
+      setError(err.message || "Failed to reject agency");
     }
   };
 
-  const startEdit = (a) => {
-    setEditId(a.id);
-
-    setEditData({
-      name: a.name,
-      contact_person:
-        a.contact_person || "",
-      phone: a.phone || "",
-      email: a.email || "",
-      address: a.address || "",
-    });
-  };
-
-  const handleUpdate = async (id) => {
-    if (!editData.name?.trim()) {
+  const handleEdit = async (agency) => {
+    if (!canEditAgencyRecord(agency)) {
+      setError("You do not have permission to edit this NGO.");
       return;
     }
 
+    setError("");
+    setSuccess("");
+    setSubmitting(true);
     try {
-      const res =
-        await updateAgency(
-          id,
-          editData
-        );
+      if (canReassignDistrict) await fetchDistricts();
 
-      setAgencies((prev) =>
-        prev.map((a) =>
-          a.id === id
-            ? {
-                ...a,
-                ...res.data,
-              }
-            : a
-        )
-      );
+      const response = await getAgency(agency.id);
+      if (response?.success === false) {
+        throw new Error(response.message || "Failed to load NGO details.");
+      }
 
-      setEditId(null);
+      const details =
+        response?.data?.agency ??
+        response?.data?.data?.agency ??
+        response?.data?.data ??
+        response?.data;
+      if (!details || typeof details !== "object") {
+        throw new Error("NGO details were not returned by the server.");
+      }
 
-      setSuccess(
-        "Agency updated."
-      );
+      const completeAgency = { ...agency, ...details };
+      const rawType = String(getAgencyType(completeAgency)).toLowerCase();
+      const ngoType =
+        rawType === "government"
+          ? "govt"
+          : ["ngo", "govt", "private", "other"].includes(rawType)
+            ? rawType
+            : "other";
+      const agencyForm = {
+        ...EMPTY_FORM,
+        name: completeAgency.name || "",
+        ngo_type: ngoType,
+        organization_registration_no:
+          completeAgency.organization_registration_no || "",
+        district_id: String(
+          completeAgency.district_id ?? completeAgency.district?.id ?? ""
+        ),
+        contact_person: completeAgency.contact_person || "",
+        phone: completeAgency.phone || "",
+        emergency_no: completeAgency.emergency_no || "",
+        email: completeAgency.email || "",
+        house_no: completeAgency.house_no || "",
+        address_line1:
+          completeAgency.address_line1 || completeAgency.address || "",
+        address_line2: completeAgency.address_line2 || "",
+        police_station: completeAgency.police_station || "",
+        pin_code: completeAgency.pin_code || "",
+      };
+
+      setForm(agencyForm);
+      setOriginalForm(agencyForm);
+      setSelectedAgencyId(agency.id);
+      setView("edit");
     } catch (err) {
-      setError(
-        err.message ||
-          "Failed to update agency"
-      );
+      setError(getAgencyFormError(err, "Failed to load NGO details."));
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleDelete = async (
-    id,
-    name
-  ) => {
+  const handleToggleStatus = async (agency) => {
     if (
-      !window.confirm(
-        `Deactivate agency "${name}"?`
-      )
+      !canManageAccounts ||
+      !["active", "inactive"].includes(agency.status)
     ) {
       return;
     }
 
+    const activating = agency.status === "inactive";
+    const action = activating ? "Activate" : "Deactivate";
+    if (!window.confirm(`${action} agency "${agency.name}"?`)) return;
+
+    setError("");
+    setSuccess("");
+
     try {
-      await deleteAgency(id);
+      const res = await deleteAgency(agency.id);
+      if (res?.success === false) {
+        throw new Error(res.message || `Failed to ${action.toLowerCase()} agency.`);
+      }
 
       setAgencies((prev) =>
-        prev.filter(
-          (a) => a.id !== id
+        prev.map((item) =>
+          item.id === agency.id
+            ? {
+                ...item,
+                status:
+                  res?.data?.agency?.status ??
+                  res?.data?.status ??
+                  res?.data?.data?.status ??
+                  (activating ? "active" : "inactive"),
+              }
+            : item
         )
       );
 
       setSuccess(
-        `"${name}" deactivated.`
+        `"${agency.name}" ${activating ? "activated" : "deactivated"}.`
       );
     } catch (err) {
-      setError(
-        err.message ||
-          "Failed to delete agency"
-      );
+      setError(err.message || `Failed to ${action.toLowerCase()} agency.`);
     }
   };
 
-  const openCredModal = (a) => {
+  const handleView = async (id) => {
+    fetchDistricts();
+    setViewLoading(true);
+    setViewAgency(null);
+    setError("");
+
+    try {
+      const res = await getAgency(id);
+
+      const agency =
+        res?.data?.agency ??
+        res?.data?.data?.agency ??
+        res?.data?.data ??
+        res?.data;
+
+      if (!agency || typeof agency !== "object") {
+        throw new Error("Agency details not found.");
+      }
+
+      const listAgency = agencies.find(
+        (item) => String(item.id) === String(id)
+      );
+      const mergedAgency = {
+        ...(listAgency || {}),
+        ...agency,
+      };
+
+      setViewAgency({
+        ...mergedAgency,
+        address: getAgencyAddress(mergedAgency),
+      });
+    } catch (err) {
+      setError(
+        err.message || "Failed to load agency details."
+      );
+    } finally {
+      setViewLoading(false);
+    }
+  };
+
+  const openCredModal = (agency) => {
     let storedCredential = null;
 
     try {
-      const storedValue =
-        localStorage.getItem(
-          `agency-credentials-${a.id}`
-        );
+      const storedValue = localStorage.getItem(
+        `agency-credentials-${agency.id}`
+      );
 
       storedCredential =
         storedValue === "issued"
           ? { issued: true }
           : JSON.parse(storedValue);
     } catch {
-      storedCredential = null;
+      // The null initializer is retained if stored credentials cannot be parsed.
     }
 
     setCredModal({
-      id: a.id,
-      name: a.name,
-
-      alreadyIssued: Boolean(
-        a.user_id ||
-          a.userId ||
-          a.credentials_issued ||
-          storedCredential
-      ),
-
+      id: agency.id,
+      name: agency.name,
+      isReset: hasAgencyCredentials(agency),
       assignedEmail:
-        storedCredential?.email ||
-        a.email ||
-        "",
+        storedCredential?.email || agency.email || "",
     });
 
     setCred({
-      email:
-        storedCredential?.email ||
-        a.email ||
-        "",
+      email: storedCredential?.email || agency.email || "",
       password: "",
+      confirmPassword: "",
     });
+
+    setError("");
+    setSuccess("");
   };
 
-  const handleIssueCredentials =
-    async (e) => {
-      e.preventDefault();
+  const handleIssueCredentials = async (e) => {
+    e.preventDefault();
 
-      if (
-        !cred.email.trim() ||
-        !cred.password
-      ) {
-        setError(
-          "Email and password are required."
+    if (!credModal) return;
+
+    if (!credModal.isReset && !cred.email.trim()) {
+      setError("Email is required.");
+      return;
+    }
+
+    if (credModal.isReset && !credModal.assignedEmail.trim()) {
+      setError("This agency does not have an email address. Add an email to the agency profile first.");
+      return;
+    }
+
+    if (cred.password.length < 8) {
+      setError("Password must contain at least 8 characters.");
+      return;
+    }
+
+    if (cred.password !== cred.confirmPassword) {
+      setError("Password and confirmation do not match.");
+      return;
+    }
+
+    setCredSubmitting(true);
+    setError("");
+    setSuccess("");
+
+    try {
+      const email = credModal.isReset
+        ? credModal.assignedEmail.trim()
+        : cred.email.trim();
+      const res = await generateAgencyCredentials(
+        credModal.id,
+        { email, password: cred.password },
+        credModal.isReset
+      );
+      if (res?.success === false) {
+        throw new Error(
+          res.message ||
+            `Failed to ${credModal.isReset ? "reset password" : "issue credentials"}.`
         );
-        return;
       }
 
-      setCredSubmitting(true);
-      setError("");
+      localStorage.setItem(
+        `agency-credentials-${credModal.id}`,
+        JSON.stringify({
+          email: res?.data?.email || email,
+          issued: true,
+        })
+      );
 
-      try {
-        await generateAgencyCredentials(
-          credModal.id,
-          {
-            email:
-              cred.email.trim(),
-            password:
-              cred.password,
-          }
-        );
+      setSuccess(
+        credModal.isReset
+          ? `Password reset successfully for "${credModal.name}".`
+          : `Login credentials issued to "${credModal.name}".`
+      );
+      setCredModal(null);
+      setCred(EMPTY_CRED);
+      await fetchAgencies();
+    } catch (err) {
+      setError(
+        err.message ||
+          `Failed to ${credModal.isReset ? "reset password" : "issue credentials"}.`
+      );
+    } finally {
+      setCredSubmitting(false);
+    }
+  };
 
-        localStorage.setItem(
-          `agency-credentials-${credModal.id}`,
-          JSON.stringify({
-            email:
-              cred.email.trim(),
-            issued: true,
-          })
-        );
-
-        setSuccess(
-          `Login credentials issued to "${credModal.name}".`
-        );
-
-        setCredModal(null);
-      } catch (err) {
-        setError(
-          err.message ||
-            "Failed to issue credentials"
-        );
-      } finally {
-        setCredSubmitting(false);
-      }
-    };
-
-  /* ============================================================
-     DOWNLOAD FUNCTIONS
-  ============================================================ */
-
+  // Export data for XLSX, CSV and PDF.
   const getAgencyExportData = () => {
-    return agencies.map(
-      (agency, index) => ({
-        "S.No.": index + 1,
-        "Agency Name":
-          agency.name || "",
-        Type:
-          agency.type || "",
-        "Contact Person":
-          agency.contact_person ||
-          "",
-        Phone:
-          agency.phone || "",
-        Email:
-          agency.email || "",
-        Address:
-          agency.address || "",
-        Status: agency.status
-          ? agency.status.replace(
-              /_/g,
-              " "
-            )
-          : "",
-      })
-    );
+    return filteredAgencies.map((agency, index) => ({
+      "S.No.": index + 1,
+      "Agency Name": agency.name || "",
+      Type: getAgencyType(agency),
+      "Organization Registration No.":
+        agency.organization_registration_no || "",
+      "Contact Person": agency.contact_person || "",
+      Phone: agency.phone || "",
+      "Emergency No.": agency.emergency_no || "",
+      Email: agency.email || "",
+      Address: agency.address || "",
+      Status: agency.status
+        ? agency.status.replace(/_/g, " ")
+        : "",
+    }));
   };
 
-  const handleDownloadXLSX =
-    () => {
-      if (!agencies.length) {
-        setError(
-          "There are no agencies to export."
-        );
-        return;
-      }
+  const handleDownloadXLSX = () => {
+    if (!filteredAgencies.length) {
+      setError("There are no agencies to export.");
+      return;
+    }
 
-      try {
-        const exportData =
-          getAgencyExportData();
+    try {
+      const today = new Date().toISOString().split("T")[0];
 
-        const worksheet =
-          XLSX.utils.json_to_sheet(
-            exportData
-          );
+      downloadStyledXlsx({
+        records: getAgencyExportData(),
+        title: "NGO / Agency List",
+        filename: `agencies_${today}.xlsx`,
+        sheetName: "Agencies",
+      });
 
-        worksheet["!cols"] = [
-          { wch: 8 },
-          { wch: 30 },
-          { wch: 18 },
-          { wch: 28 },
-          { wch: 18 },
-          { wch: 30 },
-          { wch: 45 },
-          { wch: 20 },
-        ];
+      setSuccess("Agency data exported as XLSX successfully.");
+      setShowDownloadMenu(false);
+    } catch (err) {
+      console.error(err);
+      setError("Failed to export XLSX file.");
+    }
+  };
 
-        const workbook =
-          XLSX.utils.book_new();
+  const handleDownloadCSV = () => {
+    if (!filteredAgencies.length) {
+      setError("There are no agencies to export.");
+      return;
+    }
 
-        XLSX.utils.book_append_sheet(
-          workbook,
-          worksheet,
-          "Agencies"
-        );
+    try {
+      const worksheet = XLSX.utils.json_to_sheet(
+        getAgencyExportData()
+      );
 
-        const today =
-          new Date()
-            .toISOString()
-            .split("T")[0];
+      const csv = XLSX.utils.sheet_to_csv(worksheet);
+      const blob = new Blob([csv], {
+        type: "text/csv;charset=utf-8;",
+      });
 
-        XLSX.writeFile(
-          workbook,
-          `agencies_${today}.xlsx`
-        );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
 
-        setSuccess(
-          "Agency data exported as XLSX successfully."
-        );
+      link.href = url;
+      link.download = `agencies_${new Date()
+        .toISOString()
+        .split("T")[0]}.csv`;
 
-        setShowDownloadMenu(false);
-      } catch (err) {
-        console.error(err);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
 
-        setError(
-          "Failed to export XLSX file."
-        );
-      }
-    };
+      setSuccess("Agency data exported as CSV successfully.");
+      setShowDownloadMenu(false);
+    } catch (err) {
+      console.error(err);
+      setError("Failed to export CSV file.");
+    }
+  };
 
-  const handleDownloadCSV =
-    () => {
-      if (!agencies.length) {
-        setError(
-          "There are no agencies to export."
-        );
-        return;
-      }
+  const handleDownloadPDF = () => {
+    if (!filteredAgencies.length) {
+      setError("There are no agencies to export.");
+      return;
+    }
 
-      try {
-        const exportData =
-          getAgencyExportData();
+    try {
+      const today = new Date().toISOString().split("T")[0];
 
-        const worksheet =
-          XLSX.utils.json_to_sheet(
-            exportData
-          );
+      downloadStyledPdf({
+        records: getAgencyExportData(),
+        title: "NGO / Agency List",
+        filename: `agencies_${today}.pdf`,
+      });
 
-        const csv =
-          XLSX.utils.sheet_to_csv(
-            worksheet
-          );
+      setSuccess("Agency data exported as PDF successfully.");
+      setShowDownloadMenu(false);
+    } catch (err) {
+      console.error(err);
+      setError("Failed to export PDF file.");
+    }
+  };
 
-        const blob = new Blob(
-          [csv],
-          {
-            type: "text/csv;charset=utf-8;",
-          }
-        );
-
-        const url =
-          URL.createObjectURL(
-            blob
-          );
-
-        const link =
-          document.createElement(
-            "a"
-          );
-
-        link.href = url;
-
-        const today =
-          new Date()
-            .toISOString()
-            .split("T")[0];
-
-        link.download =
-          `agencies_${today}.csv`;
-
-        document.body.appendChild(
-          link
-        );
-
-        link.click();
-
-        document.body.removeChild(
-          link
-        );
-
-        URL.revokeObjectURL(url);
-
-        setSuccess(
-          "Agency data exported as CSV successfully."
-        );
-
-        setShowDownloadMenu(false);
-      } catch (err) {
-        console.error(err);
-
-        setError(
-          "Failed to export CSV file."
-        );
-      }
-    };
-
-  const handleDownloadPDF =
-    () => {
-      if (!agencies.length) {
-        setError(
-          "There are no agencies to export."
-        );
-        return;
-      }
-
-      try {
-        const doc = new jsPDF({
-          orientation: "landscape",
-          unit: "mm",
-          format: "a4",
-        });
-
-        doc.setFontSize(16);
-
-        doc.text(
-          "NGO / Agency List",
-          14,
-          15
-        );
-
-        doc.setFontSize(9);
-
-        doc.text(
-          `Generated on: ${new Date().toLocaleDateString(
-            "en-IN"
-          )}`,
-          14,
-          21
-        );
-
-        doc.text(
-          `Total Agencies: ${agencies.length}`,
-          14,
-          27
-        );
-
-        const rows =
-          agencies.map(
-            (agency, index) => [
-              index + 1,
-              agency.name || "",
-              agency.type || "",
-              agency.contact_person ||
-                "",
-              agency.phone || "",
-              agency.email || "",
-              agency.address || "",
-              agency.status
-                ? agency.status.replace(
-                    /_/g,
-                    " "
-                  )
-                : "",
-            ]
-          );
-
-        autoTable(doc, {
-          startY: 32,
-
-          head: [
-            [
-              "S.No.",
-              "Agency Name",
-              "Type",
-              "Contact Person",
-              "Phone",
-              "Email",
-              "Address",
-              "Status",
-            ],
-          ],
-
-          body: rows,
-
-          theme: "grid",
-
-          styles: {
-            fontSize: 7,
-            cellPadding: 2,
-            overflow:
-              "linebreak",
-          },
-
-          headStyles: {
-            fontStyle: "bold",
-          },
-
-          columnStyles: {
-            0: {
-              cellWidth: 12,
-            },
-
-            1: {
-              cellWidth: 32,
-            },
-
-            2: {
-              cellWidth: 20,
-            },
-
-            3: {
-              cellWidth: 30,
-            },
-
-            4: {
-              cellWidth: 25,
-            },
-
-            5: {
-              cellWidth: 35,
-            },
-
-            6: {
-              cellWidth: 55,
-            },
-
-            7: {
-              cellWidth: 25,
-            },
-          },
-        });
-
-        const today =
-          new Date()
-            .toISOString()
-            .split("T")[0];
-
-        doc.save(
-          `agencies_${today}.pdf`
-        );
-
-        setSuccess(
-          "Agency data exported as PDF successfully."
-        );
-
-        setShowDownloadMenu(false);
-      } catch (err) {
-        console.error(err);
-
-        setError(
-          "Failed to export PDF file."
-        );
-      }
-    };
+  const selectedAgency = agencies.find(
+    (agency) => String(agency.id) === String(selectedAgencyId)
+  );
+  const formDistrictName =
+    districts.find((district) => String(district.id) === String(form.district_id))
+      ?.name ||
+    districts.find((district) => String(district.id) === String(form.district_id))
+      ?.district_name ||
+    selectedAgency?.district_name ||
+    (form.district_id ? `District #${form.district_id}` : "Not assigned");
 
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-8">
       <div className="mx-auto max-w-7xl">
-
         {/* Header */}
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-
           <div className="flex items-center gap-3">
-            <Building
-              className="text-rose-600"
-              size={28}
-            />
-
+            <Building className="text-rose-600" size={28} />
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                NGO / Agencies
+                {view === "list"
+                  ? "NGO / Organisation"
+                  : view === "edit"
+                    ? "Edit NGO"
+                    : "Create NGO"}
               </h1>
-
               <p className="text-sm text-slate-500">
-                Manage partner agencies and NGO registrations
+                {view === "list"
+                  ? "Manage partner agencies and NGO registrations"
+                  : view === "edit"
+                    ? "Update the registered NGO's information."
+                    : "Register a new NGO organization."}
               </p>
+              {view === "edit" && (
+                <p className="mt-1 text-xs font-medium text-slate-600">
+                  Editing {form.name || "NGO"}
+                  {selectedAgencyId != null
+                    ? ` · NGO ID ${selectedAgencyId}`
+                    : ""}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex gap-2">
-
-            {/* Status filter */}
-            <div className="relative">
-              <select
-                value={filterStatus}
-                onChange={(e) =>
-                  setFilterStatus(
-                    e.target.value
-                  )
-                }
-                className="appearance-none rounded-lg border border-slate-300 bg-white py-2.5 pl-3 pr-8 text-sm text-slate-700 outline-none focus:border-rose-400"
+          <div className="flex flex-wrap items-center gap-2">
+            {view === "list" ? (
+              <>
+                <div className="relative">
+                  <select
+                    value={filterStatus}
+                    onChange={(e) => {
+                      setFilterStatus(e.target.value);
+                      setPage(1);
+                    }}
+                    className="appearance-none rounded-lg border border-slate-300 bg-white py-2.5 pl-3 pr-8 text-sm text-slate-700 outline-none focus:border-rose-400"
+                  >
+                    <option value="">All Status</option>
+                    <option value="pending_approval">Pending Approval</option>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                  <ChevronDown
+                    size={14}
+                    className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchAgencies}
+                  className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <RefreshCw size={15} />
+                  Refresh
+                </button>
+                {canManageAccounts && (
+                  <button
+                    type="button"
+                    onClick={openCreateForm}
+                    className="flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
+                  >
+                    <Plus size={15} />
+                    Create NGO
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={resetForm}
+                disabled={submitting}
+                className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                <option value="">
-                  All Status
-                </option>
-
-                <option value="pending_approval">
-                  Pending Approval
-                </option>
-
-                <option value="active">
-                  Active
-                </option>
-
-                <option value="inactive">
-                  Inactive
-                </option>
-              </select>
-
-              <ChevronDown
-                size={14}
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-            </div>
-
-            <button
-              onClick={fetchAgencies}
-              className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <RefreshCw size={15} />
-              Refresh
-            </button>
-
-            <button
-              onClick={() => {
-                setShowForm(
-                  !showForm
-                );
-                setError("");
-                setSuccess("");
-              }}
-              className="flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
-            >
-              {showForm ? (
-                <>
-                  <X size={15} />
-                  Cancel
-                </>
-              ) : (
-                <>
-                  <Plus size={15} />
-                  Add Agency
-                </>
-              )}
-            </button>
-
+                <X size={15} />
+                Back to NGOs
+              </button>
+            )}
           </div>
         </div>
 
@@ -922,241 +987,312 @@ function Ngo() {
           </div>
         )}
 
-        {/* Create Form */}
-        <div
-          className={`grid transition-all duration-300 ease-in-out ${
-            showForm
-              ? "mb-6 grid-rows-[1fr] opacity-100"
-              : "grid-rows-[0fr] opacity-0 pointer-events-none"
-          }`}
-        >
-          <div className="overflow-hidden">
-            <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-
-              <h2 className="mb-5 text-lg font-semibold text-slate-900">
-                Register New Agency
+        {view !== "list" && (
+          <section
+            ref={formSectionRef}
+            className="mb-6 scroll-mt-6 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+          >
+            <div className="mb-5">
+              <h2 className="text-lg font-semibold text-slate-900">
+                {view === "edit" ? "Edit NGO" : "Create NGO"}
               </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                {view === "edit"
+                  ? "Update the registered NGO's information."
+                  : "Register a new NGO organization."}
+              </p>
+              {view === "edit" && (
+                <p className="mt-1 text-xs font-medium text-slate-600">
+                  {form.name}
+                  {selectedAgencyId != null ? ` · NGO ID ${selectedAgencyId}` : ""}
+                </p>
+              )}
+            </div>
 
-              <form onSubmit={handleCreate}>
+            <form onSubmit={handleFormSubmit} className="space-y-5">
+              <section className="rounded-lg border border-slate-100 p-4">
+                <h3 className="mb-4 text-sm font-semibold text-slate-800">
+                  Organization Information
+                </h3>
                 <div className="grid gap-4 sm:grid-cols-2">
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Agency Name *
-                    </label>
-
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    NGO Name *
                     <input
                       name="name"
                       value={form.name}
                       onChange={handleChange}
-                      placeholder="e.g. Hope Foundation"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      required
+                      maxLength={255}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Type *
-                    </label>
-
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    NGO Type *
                     <select
-                      name="type"
-                      value={form.type}
+                      name="ngo_type"
+                      value={form.ngo_type}
                       onChange={handleChange}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      required
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     >
-                      <option value="ngo">
-                        NGO
-                      </option>
-
-                      <option value="government">
-                        Government
-                      </option>
-
-                      <option value="private">
-                        Private
-                      </option>
-
-                      <option value="other">
-                        Other
-                      </option>
+                      <option value="ngo">NGO</option>
+                      <option value="govt">Government</option>
+                      <option value="private">Private</option>
+                      <option value="other">Other</option>
                     </select>
-                  </div>
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Organization Registration Number
+                    <input
+                      name="organization_registration_no"
+                      value={form.organization_registration_no}
+                      onChange={handleChange}
+                      maxLength={100}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    District
+                    {view === "edit" && !canReassignDistrict ? (
+                      <input
+                        value={formDistrictName}
+                        readOnly
+                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm font-normal normal-case text-slate-600"
+                      />
+                    ) : (
+                      <select
+                        name="district_id"
+                        value={form.district_id}
+                        onChange={handleChange}
+                        onFocus={fetchDistricts}
+                        disabled={districtsLoading}
+                        className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100 disabled:opacity-60"
+                      >
+                        <option value="">
+                          {districtsLoading ? "Loading districts..." : "Select district"}
+                        </option>
+                        {form.district_id &&
+                          !districts.some(
+                            (district) =>
+                              String(district.id) === String(form.district_id)
+                          ) && (
+                            <option value={form.district_id}>
+                              {formDistrictName}
+                            </option>
+                          )}
+                        {districts.map((district) => (
+                          <option key={district.id} value={district.id}>
+                            {district.name ||
+                              district.district_name ||
+                              `District #${district.id}`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </label>
+                </div>
+              </section>
 
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Contact Person *
-                    </label>
-
+              <section className="rounded-lg border border-slate-100 p-4">
+                <h3 className="mb-4 text-sm font-semibold text-slate-800">
+                  Contact Information
+                </h3>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Contact Person *
                     <input
                       name="contact_person"
-                      value={
-                        form.contact_person
-                      }
+                      value={form.contact_person}
                       onChange={handleChange}
-                      placeholder="e.g. Rahul Sharma"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      required
+                      maxLength={150}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Phone *
-                    </label>
-
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Phone *
                     <input
                       name="phone"
+                      type="tel"
                       value={form.phone}
                       onChange={handleChange}
-                      placeholder="e.g. +919876543210"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      required
+                      maxLength={30}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     />
-                  </div>
-
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Email
-                    </label>
-
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Emergency Contact Number
+                    <input
+                      name="emergency_no"
+                      type="tel"
+                      value={form.emergency_no}
+                      onChange={handleChange}
+                      maxLength={30}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Email
                     <input
                       name="email"
                       type="email"
                       value={form.email}
                       onChange={handleChange}
-                      placeholder="e.g. contact@hopefoundation.org"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      maxLength={254}
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     />
-                  </div>
+                  </label>
+                </div>
+              </section>
 
-                  <div>
-                    <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                      Address
+              <section className="rounded-lg border border-slate-100 p-4">
+                <h3 className="mb-4 text-sm font-semibold text-slate-800">
+                  Address Information
+                </h3>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {[
+                    ["house_no", "House Number"],
+                    ["address_line1", "Address Line 1"],
+                    ["address_line2", "Address Line 2"],
+                    ["police_station", "Police Station"],
+                    ["pin_code", "PIN Code"],
+                  ].map(([field, label]) => (
+                    <label
+                      key={field}
+                      className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
+                    >
+                      {label}
+                      <input
+                        name={field}
+                        value={form[field]}
+                        onChange={handleChange}
+                        maxLength={field === "pin_code" ? 6 : 255}
+                        inputMode={field === "pin_code" ? "numeric" : undefined}
+                        pattern={field === "pin_code" ? "[0-9]{6}" : undefined}
+                        className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal normal-case outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      />
                     </label>
-
-                    <input
-                      name="address"
-                      value={form.address}
-                      onChange={handleChange}
-                      placeholder="e.g. 12 Park Street, Kolkata"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
-                    />
-                  </div>
-
+                  ))}
                 </div>
+              </section>
 
-                <div className="mt-5 flex justify-end gap-3">
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  disabled={submitting}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-lg bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {submitting
+                    ? view === "edit" ? "Saving..." : "Registering..."
+                    : view === "edit" ? "Save Changes" : "Create NGO"}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
-                  <button
-                    type="button"
-                    onClick={resetForm}
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="rounded-lg bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {submitting
-                      ? "Registering…"
-                      : "Register Agency"}
-                  </button>
-
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-
-        {/* Table */}
+        {view === "list" && (
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-
           <div className="border-b border-slate-200 px-6 py-4">
-
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-
               <h2 className="font-semibold text-slate-900">
                 Agencies{" "}
                 {!loading && (
                   <span className="ml-1 text-sm font-normal text-slate-500">
-                    ({agencies.length})
+                    ({filteredAgencies.length}
+                    {searchTerm ? ` of ${agencies.length}` : ""})
                   </span>
                 )}
               </h2>
 
-              {/* Download Dropdown */}
-              <div className="relative">
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowDownloadMenu(
-                      (prev) => !prev
-                    )
-                  }
-                  disabled={
-                    loading ||
-                    agencies.length === 0
-                  }
-                  className="flex items-center justify-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Download size={15} />
-                  Download
-                  <ChevronDown
-                    size={14}
+              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+                {/* Search */}
+                <div className="relative w-full sm:w-72">
+                  <Search
+                    size={15}
+                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
                   />
-                </button>
-
-                {showDownloadMenu && (
-                  <div className="absolute right-0 z-30 mt-2 w-48 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
-
+                  <input
+                    type="search"
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Search name, contact, phone, email..."
+                    aria-label="Search agencies"
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-9 text-xs text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                  />
+                  {searchTerm && (
                     <button
                       type="button"
-                      onClick={
-                        handleDownloadXLSX
-                      }
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                      onClick={() => {
+                        setSearchTerm("");
+                        setPage(1);
+                      }}
+                      aria-label="Clear search"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
                     >
-                      <FileSpreadsheet
-                        size={16}
-                        className="text-green-600"
-                      />
-                      Download XLSX
+                      <X size={13} />
                     </button>
+                  )}
+                </div>
 
-                    <button
-                      type="button"
-                      onClick={
-                        handleDownloadCSV
-                      }
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
-                    >
-                      <FileType
-                        size={16}
-                        className="text-blue-600"
-                      />
-                      Download CSV
-                    </button>
+                {/* Download menu */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShowDownloadMenu((prev) => !prev)
+                    }
+                    disabled={loading || filteredAgencies.length === 0}
+                    className="flex items-center justify-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-2 text-sm font-medium text-green-700 transition-colors hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Download size={15} />
+                    Download
+                    <ChevronDown size={14} />
+                  </button>
 
-                    <button
-                      type="button"
-                      onClick={
-                        handleDownloadPDF
-                      }
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
-                    >
-                      <FileText
-                        size={16}
-                        className="text-red-600"
-                      />
-                      Download PDF
-                    </button>
+                  {showDownloadMenu && (
+                    <div className="absolute right-0 z-30 mt-2 w-48 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
+                      <button
+                        type="button"
+                        onClick={handleDownloadXLSX}
+                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileSpreadsheet size={16} className="text-green-600" />
+                        Download XLSX
+                      </button>
 
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={handleDownloadCSV}
+                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileType size={16} className="text-blue-600" />
+                        Download CSV
+                      </button>
 
+                      <button
+                        type="button"
+                        onClick={handleDownloadPDF}
+                        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm text-slate-700 hover:bg-slate-50"
+                      >
+                        <FileText size={16} className="text-red-600" />
+                        Download PDF
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1165,314 +1301,403 @@ function Ngo() {
             <div className="flex items-center justify-center py-20 text-sm text-slate-500">
               Loading agencies…
             </div>
-          ) : agencies.length === 0 ? (
+          ) : filteredAgencies.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
-
-              <Building
-                size={40}
-                className="mb-3 text-slate-300"
-              />
-
+              <Building size={40} className="mb-3 text-slate-300" />
               <p className="font-medium text-slate-700">
-                No agencies found
+                {agencies.length === 0
+                  ? "No agencies found"
+                  : "No matching agencies"}
               </p>
-
               <p className="mt-1 text-sm text-slate-500">
-                Register an agency or change the status filter.
+                {agencies.length === 0
+                  ? "Register an NGO or change the status filter."
+                  : "Try a different search term or change the status filter."}
               </p>
-
             </div>
           ) : (
             <div className="overflow-x-auto">
-
               <table className="w-full text-left text-sm">
-
                 <thead className="bg-slate-50 text-xs uppercase tracking-wider text-slate-500">
-
                   <tr>
-                    <th className="px-5 py-3 font-semibold">
-                      Name
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Type
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Contact Person
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Phone
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Email
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Status
-                    </th>
-
-                    <th className="px-5 py-3 font-semibold">
-                      Actions
-                    </th>
+                    <th className="px-5 py-3 font-semibold">Name</th>
+                    {/* <th className="px-5 py-3 font-semibold">Type</th> */}
+                    <th className="px-5 py-3 font-semibold">District</th>
+                    <th className="px-5 py-3 font-semibold">Contact Person</th>
+                    <th className="px-5 py-3 font-semibold">Phone</th>
+                    <th className="px-5 py-3 font-semibold">Email</th>
+                    <th className="px-5 py-3 font-semibold">Emergency No.</th>
+                    <th className="px-5 py-3 font-semibold">Status</th>
+                    <th className="px-5 py-3 font-semibold">Actions</th>
                   </tr>
-
                 </thead>
 
                 <tbody className="divide-y divide-slate-100">
-
-                  {agencies.map((a) => (
+                  {paginatedAgencies.map((agency) => (
                     <tr
-                      key={a.id}
+                      key={agency.id}
                       className="transition-colors hover:bg-slate-50"
                     >
-
                       <td className="px-5 py-3 font-medium text-slate-800">
-                        {editId ===
-                        a.id ? (
-                          <input
-                            value={
-                              editData.name
-                            }
-                            onChange={(e) =>
-                              setEditData(
-                                (p) => ({
-                                  ...p,
-                                  name: e
-                                    .target
-                                    .value,
-                                })
-                              )
-                            }
-                            className="w-36 rounded border border-slate-300 px-2 py-1 text-sm outline-none focus:border-rose-400"
-                          />
-                        ) : (
-                          a.name
-                        )}
+                        {agency.name}
                       </td>
 
-                      <td className="px-5 py-3 capitalize text-slate-600">
-                        {a.type}
+                      {/* <td className="px-5 py-3 capitalize text-slate-600">
+                        {agency.type || "—"}
+                      </td> */}
+                      <td className="whitespace-nowrap px-5 py-3 text-slate-600">
+                        {getDistrictName(agency)}
                       </td>
 
                       <td className="px-5 py-3 text-slate-600">
-                        {editId ===
-                        a.id ? (
-                          <input
-                            value={
-                              editData.contact_person
-                            }
-                            onChange={(e) =>
-                              setEditData(
-                                (p) => ({
-                                  ...p,
-                                  contact_person:
-                                    e.target
-                                      .value,
-                                })
-                              )
-                            }
-                            className="w-32 rounded border border-slate-300 px-2 py-1 text-sm outline-none focus:border-rose-400"
-                          />
-                        ) : (
-                          a.contact_person ||
-                          "—"
-                        )}
+                        {agency.contact_person || "—"}
                       </td>
 
                       <td className="px-5 py-3 text-slate-500">
-                        {a.phone}
+                        {agency.phone || "—"}
                       </td>
 
                       <td className="px-5 py-3 text-slate-500">
-                        {a.email || "—"}
+                        {agency.email || "—"}
+                      </td>
+
+                      <td className="px-5 py-3 text-slate-500">
+                        {agency.emergency_no || "—"}
                       </td>
 
                       <td className="px-5 py-3">
                         <span
                           className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ${
-                            STATUS_STYLES[
-                              a.status
-                            ] ??
+                            STATUS_STYLES[agency.status] ??
                             "bg-slate-100 text-slate-600"
                           }`}
                         >
-                          {a.status?.replace(
-                            "_",
-                            " "
-                          ) || "—"}
+                          {agency.status?.replace(/_/g, " ") || "—"}
                         </span>
                       </td>
 
                       <td className="px-5 py-3">
-
                         <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleView(agency.id)}
+                            title="View Details"
+                            aria-label={`View ${agency.name}`}
+                            className="rounded p-1.5 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Eye size={15} />
+                          </button>
 
-                          {editId ===
-                          a.id ? (
+                          {agency.status === "pending_approval" && (
                             <>
                               <button
+                                type="button"
                                 onClick={() =>
-                                  handleUpdate(
-                                    a.id
-                                  )
+                                  handleApprove(agency.id, agency.name)
                                 }
+                                title="Approve"
                                 className="rounded p-1.5 text-green-600 transition-colors hover:bg-green-50"
                               >
-                                <Check
-                                  size={14}
-                                />
+                                <CheckCircle2 size={15} />
                               </button>
 
                               <button
-                                onClick={() =>
-                                  setEditId(
-                                    null
-                                  )
-                                }
-                                className="rounded p-1.5 text-slate-400 transition-colors hover:bg-slate-100"
+                                type="button"
+                                onClick={() => openRejectModal(agency)}
+                                title="Reject"
+                                className="rounded p-1.5 text-red-500 transition-colors hover:bg-red-50"
                               >
-                                <X
-                                  size={14}
-                                />
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              {a.status ===
-                                "pending_approval" && (
-                                <>
-                                  <button
-                                    onClick={() =>
-                                      handleApprove(
-                                        a.id,
-                                        a.name
-                                      )
-                                    }
-                                    title="Approve"
-                                    className="rounded p-1.5 text-green-600 transition-colors hover:bg-green-50"
-                                  >
-                                    <CheckCircle2
-                                      size={15}
-                                    />
-                                  </button>
-
-                                  <button
-                                    onClick={() =>
-                                      openRejectModal(
-                                        a
-                                      )
-                                    }
-                                    title="Reject"
-                                    className="rounded p-1.5 text-red-500 transition-colors hover:bg-red-50"
-                                  >
-                                    <XCircle
-                                      size={15}
-                                    />
-                                  </button>
-                                </>
-                              )}
-
-                              {(a.status ===
-                                "active" ||
-                                a.status ===
-                                  "inactive") && (
-                                <button
-                                  onClick={() =>
-                                    a.status ===
-                                      "active" &&
-                                    !hasAgencyCredentials(
-                                      a
-                                    ) &&
-                                    openCredModal(
-                                      a
-                                    )
-                                  }
-                                  title={
-                                    a.status ===
-                                    "inactive"
-                                      ? "Credentials disabled for inactive agency"
-                                      : hasAgencyCredentials(
-                                          a
-                                        )
-                                      ? "Credentials already issued"
-                                      : "Issue Credentials"
-                                  }
-                                  disabled={
-                                    a.status ===
-                                      "inactive" ||
-                                    hasAgencyCredentials(
-                                      a
-                                    )
-                                  }
-                                  className={`rounded p-1.5 transition-colors ${
-                                    a.status ===
-                                      "inactive" ||
-                                    hasAgencyCredentials(
-                                      a
-                                    )
-                                      ? "cursor-not-allowed text-slate-300"
-                                      : "text-indigo-600 hover:bg-indigo-50"
-                                  }`}
-                                >
-                                  <KeyRound
-                                    size={15}
-                                  />
-                                </button>
-                              )}
-
-                              <button
-                                onClick={() =>
-                                  startEdit(a)
-                                }
-                                title="Edit"
-                                className="rounded p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600"
-                              >
-                                <Pencil
-                                  size={14}
-                                />
-                              </button>
-
-                              <button
-                                onClick={() =>
-                                  handleDelete(
-                                    a.id,
-                                    a.name
-                                  )
-                                }
-                                title="Deactivate"
-                                className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                              >
-                                <Trash2
-                                  size={15}
-                                />
+                                <XCircle size={15} />
                               </button>
                             </>
                           )}
 
+                          {(agency.status === "active" ||
+                            agency.status === "inactive") && (
+                            <button
+                              type="button"
+                              onClick={() => openCredModal(agency)}
+                              title={
+                                agency.status === "inactive"
+                                  ? "Credentials disabled for inactive agency"
+                                  : hasAgencyCredentials(agency)
+                                    ? "Reset Password"
+                                    : "Issue Credentials"
+                              }
+                              disabled={agency.status === "inactive"}
+                              className={`rounded p-1.5 transition-colors ${
+                                agency.status === "inactive"
+                                  ? "cursor-not-allowed text-slate-300"
+                                  : "text-indigo-600 hover:bg-indigo-50"
+                              }`}
+                            >
+                              {hasAgencyCredentials(agency) ? (
+                                <RotateCcw size={15} />
+                              ) : (
+                                <KeyRound size={15} />
+                              )}
+                            </button>
+                          )}
+
+                          {canEditAgencyRecord(agency) && (
+                            <button
+                              type="button"
+                              onClick={() => handleEdit(agency)}
+                              title="Edit NGO"
+                              aria-label={`Edit ${agency.name}`}
+                              className="rounded p-1.5 text-slate-400 transition-colors hover:bg-indigo-50 hover:text-indigo-600"
+                            >
+                              <Pencil size={14} />
+                            </button>
+                          )}
+
+                          {canManageAccounts &&
+                            ["active", "inactive"].includes(agency.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleStatus(agency)}
+                                  title={
+                                    agency.status === "inactive"
+                                      ? "Activate"
+                                      : "Deactivate"
+                                  }
+                                  aria-label={`${
+                                    agency.status === "inactive"
+                                      ? "Activate"
+                                      : "Deactivate"
+                                  } ${agency.name}`}
+                                  className={`rounded p-1.5 transition-colors ${
+                                    agency.status === "inactive"
+                                      ? "text-emerald-600 hover:bg-emerald-50"
+                                      : "text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  }`}
+                                >
+                                  <Power size={15} />
+                                </button>
+                              )}
                         </div>
                       </td>
-
                     </tr>
                   ))}
-
                 </tbody>
               </table>
             </div>
           )}
+          {!loading && filteredAgencies.length > 0 && (
+            <div className="flex flex-col gap-3 border-t border-slate-200 px-5 py-3 text-sm text-slate-600 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                Showing {(currentPage - 1) * AGENCIES_PER_PAGE + 1}-
+                {Math.min(
+                  currentPage * AGENCIES_PER_PAGE,
+                  filteredAgencies.length
+                )}{" "}
+                of {filteredAgencies.length} agencies
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((previous) => Math.max(1, previous - 1))}
+                  disabled={currentPage === 1}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <span className="whitespace-nowrap">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPage((previous) => Math.min(totalPages, previous + 1))
+                  }
+                  disabled={currentPage === totalPages}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
+        )}
       </div>
 
-      {/* Reject Modal */}
+      {/* Agency details modal */}
+      {(viewLoading || viewAgency) && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!viewLoading) setViewAgency(null);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="agency-details-title"
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {viewLoading ? (
+              <div className="flex items-center justify-center py-20 text-sm text-slate-500">
+                <RefreshCw size={18} className="mr-2 animate-spin" />
+                Loading NGO details…
+              </div>
+            ) : (
+              <>
+                <div className="relative bg-gradient-to-br from-slate-900 via-blue-900 to-indigo-800 px-6 py-6 text-white sm:px-8">
+                  <button
+                    type="button"
+                    onClick={() => setViewAgency(null)}
+                    aria-label="Close NGO details"
+                    className="absolute right-4 top-4 rounded-lg p-2 text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <X size={20} />
+                  </button>
+
+                  <div className="flex items-center gap-4 pr-10">
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/20 bg-white/10">
+                      <Building size={26} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="mb-1 text-xs font-semibold uppercase tracking-[0.18em] text-blue-200">
+                        NGO profile
+                      </p>
+                      <h2
+                        id="agency-details-title"
+                        className="truncate text-xl font-semibold"
+                      >
+                        {viewAgency.name || "Agency"}
+                      </h2>
+                      <p className="mt-1 text-sm capitalize text-blue-100/80">
+                        {getAgencyType(viewAgency)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-5 px-6 py-6 sm:px-8">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-rose-100 px-3 py-1.5 text-xs font-semibold capitalize text-rose-700">
+                      {getAgencyType(viewAgency)}
+                    </span>
+
+                    <span
+                      className={`rounded-full px-3 py-1.5 text-xs font-semibold capitalize ${
+                        STATUS_STYLES[viewAgency.status] ||
+                        "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {viewAgency.status?.replace(/_/g, " ") || "Unknown"}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      NGO information
+                    </h3>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {[
+                        
+                        [
+                          "Contact person",
+                          viewAgency.contact_person ||
+                            viewAgency.contactPerson,
+                        ],
+                        [
+                          "Phone number",
+                          viewAgency.phone ||
+                            viewAgency.phone_number ||
+                            viewAgency.mobile,
+                        ],
+                        [
+                          "Emergency No.",
+                          viewAgency.emergency_no ||
+                            viewAgency.emergency_number ||
+                            viewAgency.emergency_contact_number ||
+                            viewAgency.emergency_phone ||
+                            viewAgency.emergency_contact_phone ||
+                            viewAgency.emergency_contact,
+                        ],
+                        ["Email address", viewAgency.email],
+                        [
+                          "Organization registration no.",
+                          viewAgency.organization_registration_no,
+                        ],
+                        ["District", getDistrictName(viewAgency)],
+                        [
+                          "Approved by",
+                          viewAgency.approved_by_name || viewAgency.approved_by,
+                        ],
+                        ["Approved at", viewAgency.approved_at],
+                        ["Rejection note", viewAgency.rejection_note],
+                        ["Credential status", viewAgency.credential_status],
+                        [
+                          "Login account status",
+                          viewAgency.login_account_status,
+                        ],
+                        ["Login user ID", viewAgency.login_user_id],
+                        [
+                          "Credential data issue",
+                          viewAgency.credential_data_issue == null
+                            ? null
+                            : viewAgency.credential_data_issue
+                              ? "Yes"
+                              : "No",
+                        ],
+                        [
+                          "Registered",
+                          viewAgency.created_at ||
+                            viewAgency.createdAt ||
+                            viewAgency.registered_at,
+                        ],
+                        ["Updated", viewAgency.updated_at],
+                        ["Address", getAgencyAddress(viewAgency)],
+                      
+                      ].map(([label, value]) => (
+                        <div
+                          key={label}
+                          className={`min-w-0 rounded-xl border border-slate-100 bg-slate-50/80 p-3.5 ${
+                            label === "Address" ? "sm:col-span-2" : ""
+                          }`}
+                        >
+                          <p className="text-xs font-medium text-slate-400">
+                            {label}
+                          </p>
+                          <p className="mt-1 break-words text-sm font-medium text-slate-800">
+                            {label === "Registered" &&
+                            value &&
+                            !Number.isNaN(Date.parse(value))
+                              ? new Date(value).toLocaleDateString()
+                              : value || "Not provided"}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end border-t border-slate-100 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setViewAgency(null)}
+                      className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-400 focus:ring-offset-2"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Reject modal */}
       {rejectModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-
             <h3 className="text-base font-semibold text-slate-900">
-              Reject Agency
+              Reject NGO
             </h3>
 
             <p className="mt-1 text-sm text-slate-500">
@@ -1485,161 +1710,133 @@ function Ngo() {
             <textarea
               rows={3}
               value={rejectNote}
-              onChange={(e) =>
-                setRejectNote(
-                  e.target.value
-                )
-              }
+              onChange={(e) => setRejectNote(e.target.value)}
               placeholder="Rejection note (optional)"
               className="mt-4 w-full resize-none rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-red-400 focus:ring-2 focus:ring-red-100"
             />
 
             <div className="mt-4 flex justify-end gap-3">
-
               <button
-                onClick={() =>
-                  setRejectModal(null)
-                }
+                type="button"
+                onClick={() => setRejectModal(null)}
                 className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </button>
 
               <button
+                type="button"
                 onClick={handleReject}
                 className="rounded-lg bg-red-600 px-5 py-2 text-sm font-semibold text-white hover:bg-red-700"
               >
                 Reject
               </button>
-
             </div>
           </div>
         </div>
       )}
 
-      {/* Credentials Modal */}
+      {/* Credentials modal */}
       {credModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-
             <h3 className="text-base font-semibold text-slate-900">
-              Issue Login Credentials
+              {credModal.isReset ? "Reset Password" : "Issue Login Credentials"}
             </h3>
 
             <p className="mt-1 text-sm text-slate-500">
-              For agency:{" "}
+              For NGO:{" "}
               <span className="font-medium text-slate-700">
                 {credModal.name}
               </span>
             </p>
 
-            {credModal.alreadyIssued ? (
-              <div className="mt-4 space-y-3">
-
+            <form
+              onSubmit={handleIssueCredentials}
+              className="mt-4 space-y-3"
+            >
+                {!credModal.isReset && (
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Assigned Email
+                    Email Address *
                   </label>
-
-                  <input
-                    type="email"
-                    value={
-                      credModal.assignedEmail
-                    }
-                    readOnly
-                    disabled
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Password
-                  </label>
-
-                  <input
-                    type="text"
-                    value="******** (already assigned)"
-                    readOnly
-                    disabled
-                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-500"
-                  />
-                </div>
-
-                <p className="text-xs text-slate-500">
-                  The password is hidden for security.
-                </p>
-
-                <div className="flex justify-end pt-1">
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCredModal(null)
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    Close
-                  </button>
-
-                </div>
-              </div>
-            ) : (
-              <form
-                onSubmit={
-                  handleIssueCredentials
-                }
-                className="mt-4 space-y-3"
-              >
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
-                    Assigned Email *
-                  </label>
-
                   <input
                     type="email"
                     value={cred.email}
                     onChange={(e) =>
-                      setCred((p) => ({
-                        ...p,
-                        email:
-                          e.target.value,
+                      setCred((prev) => ({
+                        ...prev,
+                        email: e.target.value,
                       }))
                     }
+                    required
+                    autoComplete="email"
                     placeholder="contact@agency.org"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
                   />
                 </div>
+                )}
 
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
                     Password * (8 chars min)
                   </label>
-
                   <input
                     type="password"
                     value={cred.password}
                     onChange={(e) =>
-                      setCred((p) => ({
-                        ...p,
-                        password:
-                          e.target.value,
+                      setCred((prev) => ({
+                        ...prev,
+                        password: e.target.value,
                       }))
                     }
-                    placeholder="Set a secure password"
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    placeholder={
+                      credModal.isReset
+                        ? "Enter the new password"
+                        : "Set a secure password"
+                    }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
                   />
                 </div>
 
-                <div className="flex justify-end gap-3 pt-1">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Confirm Password *
+                  </label>
+                  <input
+                    type="password"
+                    value={cred.confirmPassword}
+                    onChange={(e) =>
+                      setCred((prev) => ({
+                        ...prev,
+                        confirmPassword: e.target.value,
+                      }))
+                    }
+                    required
+                    minLength={8}
+                    autoComplete="new-password"
+                    placeholder="Re-enter password"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  />
+                </div>
 
+                <p className="text-xs text-slate-500">
+                  {credModal.isReset
+                    ? "The assigned email is kept unchanged. Enter and confirm a new password."
+                    : "Passwords are not stored in local storage."}
+                </p>
+
+                <div className="flex justify-end gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() =>
-                      setCredModal(null)
-                    }
+                    onClick={() => {
+                      setCredModal(null);
+                      setCred(EMPTY_CRED);
+                    }}
+                    disabled={credSubmitting}
                     className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
                   >
                     Cancel
@@ -1647,19 +1844,17 @@ function Ngo() {
 
                   <button
                     type="submit"
-                    disabled={
-                      credSubmitting
-                    }
+                    disabled={credSubmitting}
                     className="rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {credSubmitting
-                      ? "Issuing…"
-                      : "Issue Credentials"}
+                      ? credModal.isReset ? "Resetting…" : "Issuing…"
+                      : credModal.isReset
+                        ? "Reset Password"
+                        : "Issue Credentials"}
                   </button>
-
                 </div>
               </form>
-            )}
           </div>
         </div>
       )}

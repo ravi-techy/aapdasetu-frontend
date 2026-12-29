@@ -46,7 +46,7 @@ export const deleteRegion = (id) =>
 // ─── Typed helpers ────────────────────────────────────────────────────────────
 
 /** List all districts */
-export const listDistricts = (params = {}) =>
+export const listAllDistricts = (params = {}) =>
   listRegions({ ...params, type: "district" });
 
 /** List all subdivisions, optionally under a specific district */

@@ -1,14 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GeoJSON } from "react-leaflet";
 
 import { MAP_STYLES } from "../../constants/mapStyles";
+import MapSelectionZoom from "./MapSelectionZoom";
 
 
 export default function BlocksLayer({
     selectedDistrict,
     selectedSubdivision,
+    selectedBlock = null,
     databaseBlocks = [],
     onBlockSelect,
+    onFeaturesLoaded,
+    zoomEnabled = true,
 }) {
 
     const [blockData, setBlockData] =
@@ -16,6 +20,48 @@ export default function BlocksLayer({
 
     const [error, setError] =
         useState("");
+
+    const selectedBlockRef = useRef(selectedBlock);
+
+    useEffect(() => {
+        selectedBlockRef.current = selectedBlock;
+    }, [selectedBlock]);
+
+    const filteredBlockData = useMemo(() => {
+        const districtLgd = selectedDistrict?.dist_lgd;
+        const subdivisionLgd =
+            selectedSubdivision?.subdivision_lgd ??
+            selectedSubdivision?.geojson_id;
+
+        if (
+            !blockData ||
+            districtLgd == null ||
+            subdivisionLgd == null
+        ) {
+            return null;
+        }
+
+        return {
+            ...blockData,
+            features: blockData.features.filter((feature) => {
+                const properties = feature?.properties || {};
+                return (
+                    String(properties.dist_lgd) === String(districtLgd) &&
+                    String(properties.subdivision_id) ===
+                        String(subdivisionLgd)
+                );
+            }),
+        };
+    }, [
+        blockData,
+        selectedDistrict?.dist_lgd,
+        selectedSubdivision?.geojson_id,
+        selectedSubdivision?.subdivision_lgd,
+    ]);
+
+    useEffect(() => {
+        onFeaturesLoaded?.(filteredBlockData?.features || []);
+    }, [filteredBlockData, onFeaturesLoaded]);
 
 
     /*
@@ -194,74 +240,26 @@ export default function BlocksLayer({
      * NEVER mix these two ID systems.
      */
 
-    const filteredBlockData = {
+    const selectedGeoJsonId =
+        selectedBlock?.block_lgd ?? selectedBlock?.lgd_code;
 
-        ...blockData,
+    const isSelectedBlock = (blockLgd) => {
+        const currentSelectedId =
+            selectedBlockRef.current?.block_lgd ??
+            selectedBlockRef.current?.lgd_code;
 
-        features:
-            blockData.features.filter(
-                (feature) => {
-
-                    const properties =
-                        feature?.properties || {};
-
-
-                    /*
-                     * -------------------------------------------------
-                     * GEOJSON DISTRICT ID
-                     * -------------------------------------------------
-                     */
-
-                    const districtLgd =
-                        properties.dist_lgd;
-
-
-                    /*
-                     * -------------------------------------------------
-                     * GEOJSON SUBDIVISION ID
-                     * -------------------------------------------------
-                     */
-
-                    const subdivisionLgd =
-                        properties.subdivision_id;
-
-
-                    /*
-                     * -------------------------------------------------
-                     * District match
-                     * -------------------------------------------------
-                     */
-
-                    const districtMatches =
-                        Number(districtLgd) ===
-                        Number(
-                            selectedDistrict.dist_lgd
-                        );
-
-
-                    /*
-                     * -------------------------------------------------
-                     * Subdivision match
-                     * -------------------------------------------------
-                     */
-
-                    const subdivisionMatches =
-                        String(
-                            subdivisionLgd ?? ""
-                        ).trim() ===
-                        String(
-                            selectedSubdivision
-                                .subdivision_lgd ?? ""
-                        ).trim();
-
-
-                    return (
-                        districtMatches &&
-                        subdivisionMatches
-                    );
-                }
-            ),
+        return (
+            currentSelectedId != null &&
+            String(currentSelectedId) === String(blockLgd)
+        );
     };
+
+    const selectedFeature = filteredBlockData.features.find(
+        (feature) =>
+            selectedGeoJsonId != null &&
+            String(feature?.properties?.block_lgd) ===
+                String(selectedGeoJsonId)
+    );
 
 
     /*
@@ -353,11 +351,10 @@ export default function BlocksLayer({
          *
          * district_id
          * subdivision_id
-         * name
          *
-         * GeoJSON block_lgd is NOT used to find
-         * the database record because the two ID
-         * systems are different.
+         * Match the GeoJSON boundary to a database
+         * block by its LGD code, falling back to name
+         * for older records without that code.
          */
 
         const databaseBlock =
@@ -381,6 +378,10 @@ export default function BlocksLayer({
                             selectedSubdivision.id
                         );
 
+                    const sameGeoJsonId =
+                        item.lgd_code != null &&
+                        String(item.lgd_code) === String(blockLgd);
+
 
                     const sameName =
                         String(
@@ -398,7 +399,7 @@ export default function BlocksLayer({
                     return (
                         sameDistrict &&
                         sameSubdivision &&
-                        sameName
+                        (sameGeoJsonId || sameName)
                     );
                 }
             );
@@ -410,13 +411,13 @@ export default function BlocksLayer({
          * -----------------------------------------------------
          */
 
-        layer.bindTooltip(
-            blockName,
-            {
-                sticky: true,
-                direction: "top",
-            }
-        );
+        // layer.bindTooltip(
+        //     blockName,
+        //     {
+        //         sticky: true,
+        //         direction: "top",
+        //     }
+        // );
 
 
         /*
@@ -430,7 +431,9 @@ export default function BlocksLayer({
             mouseover: (event) => {
 
                 event.target.setStyle(
-                    MAP_STYLES.block.hover
+                    isSelectedBlock(blockLgd)
+                        ? MAP_STYLES.block.selected
+                        : MAP_STYLES.block.hover
                 );
 
                 event.target.bringToFront();
@@ -440,7 +443,9 @@ export default function BlocksLayer({
             mouseout: (event) => {
 
                 event.target.setStyle(
-                    MAP_STYLES.block.normal
+                    isSelectedBlock(blockLgd)
+                        ? MAP_STYLES.block.selected
+                        : MAP_STYLES.block.normal
                 );
             },
 
@@ -695,19 +700,28 @@ export default function BlocksLayer({
      */
 
     return (
-        <GeoJSON
-            key={
-                `blocks-${selectedDistrict.dist_lgd}-${selectedSubdivision.subdivision_lgd}`
-            }
-            data={
-                filteredBlockData
-            }
-            style={
-                MAP_STYLES.block.normal
-            }
-            onEachFeature={
-                onEachBlock
-            }
-        />
+        <>
+            <GeoJSON
+                key={
+                    `blocks-${selectedDistrict.dist_lgd}-${selectedSubdivision.subdivision_lgd}`
+                }
+                data={
+                    filteredBlockData
+                }
+                style={(feature) =>
+                    isSelectedBlock(feature?.properties?.block_lgd)
+                        ? MAP_STYLES.block.selected
+                        : MAP_STYLES.block.normal
+                }
+                onEachFeature={
+                    onEachBlock
+                }
+            />
+            <MapSelectionZoom
+                feature={selectedFeature}
+                selectionKey={selectedGeoJsonId ?? null}
+                enabled={zoomEnabled && selectedBlock != null}
+            />
+        </>
     );
 }

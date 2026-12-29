@@ -1,4 +1,4 @@
-import { get, post, patch, del } from "./api";
+import { get, post, patch, put, del } from "./api";
 
 /**
  * Agency Service
@@ -83,5 +83,14 @@ export const rejectAgency = (id, rejectionNote = "") =>
  * @param {number|string} id
  * @param {{ email: string, password: string }} credentials
  */
-export const generateAgencyCredentials = (id, credentials) =>
-  post(`/api/agencies/credentials.php?id=${id}`, credentials);
+export const generateAgencyCredentials = (id, credentials, isReset = false) => {
+  const endpoint = `/api/agencies/credentials.php?id=${id}`;
+  return isReset ? put(endpoint, credentials) : post(endpoint, credentials);
+};
+
+// Fetch active users who can be assigned to an incident's tasks.
+export const listActiveEndUsers = (type, incidentId) =>
+    get("/api/tasks/activeenduser.php", {
+        type,
+        incident_id: incidentId,
+    });

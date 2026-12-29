@@ -1,4 +1,5 @@
-import React, { useEffect } from "react";
+
+import { useEffect } from "react";
 
 import {
   BrowserRouter,
@@ -24,45 +25,55 @@ import Incident from "./pages/incident/Incident";
 import Task from "./pages/task/Task";
 import Resources from "./pages/resources/Resources";
 import Training from "./pages/Training Module/Training";
-import Report from "./pages/Report/Report";
+import Weather from "./pages/Weather/Weather";
+import Report from "./pages/Report/MISReports";
 
 import Electricity from "./pages/Department/Electricity/Electricity";
-import Food from "./pages/Department/Food/Food";
-import Law from "./pages/Department/Law/Law";
+import Food from "./pages/Department/Food/FoodDept";
+import Law from "./pages/Department/Law/LawAndOrder";
 
 import Ambulance from "./pages/Department/Health/Ambulance/Ambulance";
 import PrimaryHealthCare from "./pages/Department/Health/PrimaryHealthCare/PrimaryHealthCare";
 
 import Admin from "./pages/role/Admin/Admin";
 import District from "./pages/role/District/District";
-import SubDivison from "./pages/role/Subdivision/SubDivison";
+import SubDivison from "./pages/role/Subdivision/Subdivision";
 import Block from "./pages/role/Block/Block";
 
-import StockOverview from "./pages/Inventory/StockOverview/StockOverview";
+import StockOverview from "./pages/Inventory/StockOverview/EquipmentInventory";
 import StockHistory from "./pages/Inventory/StockHistory/StockHistory";
 import IssueStock from "./pages/Inventory/IssueStock/IssueStock";
 import AddStock from "./pages/Inventory/AddStock/AddStock";
-import Equipment from "./pages/Inventory/Equipment/Equipment";
+import EquipmentCategory from "./pages/Inventory/Equipment/EquipmentCategory";
 import CategoryDetail from "./pages/Inventory/CategoryDetail/CategoryDetail";
 
 import ERSS from "./pages/DisasterManagement/ERSS/ERSS";
 import CCTNS from "./pages/DisasterManagement/CCTNS/CCTNS";
 
-import PreAlert from "./pages/Alert/PreAlert";
-import PostAlert from "./pages/Alert/PostAlert";
+import PreAlert from "./pages/Alert/PreAlerts";
+import PostAlert from "./pages/Alert/PostAlerts";
 
 import Volunteers from "./pages/Volunteers/Volunteers";
 import Ngo from "./pages/NGO/Ngo";
 
-import DistrictLocation from "./pages/location/DistrictLocation";
-import SubdivisionLocation from "./pages/location/SubdivisionLocation";
-import BlockLocation from "./pages/location/BlockLocation";
+import DistrictLocation from "./pages/location/Districts";
+import SubdivisionLocation from "./pages/location/Subdivisions";
+import BlockLocation from "./pages/location/Blocks";
 
 import ReturnStock from "./pages/Inventory/ReturnStock/ReturnStock";
-import ReturnHistory from "./pages/Inventory/ReturnHistory/ReturnHistory";
-import IssueStockHistory from "./pages/Inventory/IssueStockHistory/IssueStockHistory";
+import ReturnHistory from "./pages/Inventory/ReturnHistory/StockReturnHistory";
+import IssueStockHistory from "./pages/Inventory/IssueStockHistory/StockIssueHistory";
 
-import { isOperationalUser } from "./utils/roles";
+import AssessmentList from "./pages/DisasterAnalysis/AssessmentList";
+import CreateAssessment from "./pages/DisasterAnalysis/CreateAssessment";
+import AssessmentDetails from "./pages/DisasterAnalysis/AssessmentDetails";
+
+import {
+  getUserRole,
+  isOperationalUser,
+} from "./utils/roles";
+import DistrictDashboard from "./pages/Dashboard/DistrictDashboard";
+import Profile from "./pages/Profile/Profile";
 
 /* =========================================================
    ROLE CONFIGURATION
@@ -82,26 +93,44 @@ const OPERATIONAL_USER_TYPES = [
 ];
 
 /* =========================================================
+   LANDING PAGE
+========================================================= */
+
+function getUserLandingPath(user) {
+  const role = getUserRole(user);
+
+  if (isOperationalUser(user)) {
+    return "/pre-alerts";
+  }
+
+  if (role === "super_admin" || role === "admin") {
+    return "/dashboard";
+  }
+
+  if (role === "district") {
+    return "/district-dashboard";
+  }
+
+  return "/pre-alerts";
+}
+
+/* =========================================================
    LOGIN REDIRECT
 ========================================================= */
 
 function LoginRedirect() {
   const { isLoggedIn, user } = useAuth();
 
-  if (isLoggedIn && user) {
-    return (
-      <Navigate
-        to={
-          isOperationalUser(user)
-            ? "/pre-alerts"
-            : "/dashboard"
-        }
-        replace
-      />
-    );
+  if (!isLoggedIn || !user) {
+    return <Login />;
   }
 
-  return <Login />;
+  return (
+    <Navigate
+      to={getUserLandingPath(user)}
+      replace
+    />
+  );
 }
 
 /* =========================================================
@@ -117,11 +146,7 @@ function HomeRedirect() {
 
   return (
     <Navigate
-      to={
-        isOperationalUser(user)
-          ? "/pre-alerts"
-          : "/dashboard"
-      }
+      to={getUserLandingPath(user)}
       replace
     />
   );
@@ -140,11 +165,7 @@ function CatchAll() {
 
   return (
     <Navigate
-      to={
-        isOperationalUser(user)
-          ? "/pre-alerts"
-          : "/dashboard"
-      }
+      to={getUserLandingPath(user)}
       replace
     />
   );
@@ -234,9 +255,7 @@ function App() {
         <ScrollToTop />
 
         <Routes>
-          {/* =====================================================
-              PUBLIC ROUTES
-          ===================================================== */}
+          {/* PUBLIC ROUTES */}
 
           <Route
             path="/login"
@@ -248,28 +267,24 @@ function App() {
             element={<HomeRedirect />}
           />
 
-          {/* =====================================================
-              AUTHENTICATED ROUTES
-          ===================================================== */}
+          {/* AUTHENTICATED ROUTES */}
 
           <Route element={<ProtectedRoute />}>
             <Route element={<DashboardLayout />}>
 
-              {/* =================================================
-                  OPERATIONAL ROUTES
+              <Route
+                path="/profile"
+                element={<Profile />}
+              />
 
-                  Staff roles, volunteers and NGO contacts can
-                  access ONLY these shared operational pages.
-
-                  The paths match menuConfig.js.
-              ================================================= */}
+              {/* OPERATIONAL ROUTES */}
 
               <Route
                 element={
                   <RoleProtectedRoute
                     allowedRoles={GENERAL_ROLES}
                     allowedUserTypes={OPERATIONAL_USER_TYPES}
-                    fallbackPath="/pre-alerts"
+                    fallbackPath="/dashboard"
                   />
                 }
               >
@@ -299,11 +314,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  STAFF-ONLY APPLICATION ROUTES
-
-                  Volunteers and NGO contacts are NOT allowed.
-              ================================================= */}
+              {/* STAFF-ONLY APPLICATION ROUTES */}
 
               <Route
                 element={
@@ -313,12 +324,37 @@ function App() {
                   />
                 }
               >
+                {/* DASHBOARD: SUPER ADMIN AND ADMIN ONLY */}
                 <Route
-                  path="/dashboard"
-                  element={<Dashboard />}
-                />
+                  element={
+                    <RoleProtectedRoute
+                      allowedRoles={["super_admin", "admin"]}
+                      fallbackPath="/pre-alerts"
+                    />
+                  }
+                >
+                  <Route
+                    path="/dashboard"
+                    element={<Dashboard />}
+                  />
+                </Route>
 
-                {/* Department */}
+                {/* District Dashboard */}
+                <Route
+                  element={
+                    <RoleProtectedRoute
+                      allowedRoles={["district"]}
+                      fallbackPath="/pre-alerts"
+                    />
+                  }
+                >
+                  <Route
+                    path="/district-dashboard"
+                    element={<DistrictDashboard />}
+                  />
+                </Route>
+
+                {/* DEPARTMENTS */}
 
                 <Route
                   path="/department/electricity"
@@ -350,54 +386,78 @@ function App() {
                   element={<Law />}
                 />
 
-                {/* Inventory */}
+                {/* INVENTORY: SUPER ADMIN AND ADMIN ONLY */}
 
                 <Route
-                  path="/inventory/overview"
-                  element={<StockOverview />}
-                />
+                  element={
+                    <RoleProtectedRoute
+                      allowedRoles={["super_admin", "admin"]}
+                      fallbackPath="/dashboard"
+                    />
+                  }
+                >
+                  <Route
+                    path="/inventory/overview"
+                    element={<StockOverview />}
+                  />
+
+                  <Route
+                    path="/inventory/history"
+                    element={<StockHistory />}
+                  />
+
+                  <Route
+                    path="/inventory/add"
+                    element={<AddStock />}
+                  />
+
+                  <Route
+                    path="/inventory/equipmentCategory"
+                    element={<EquipmentCategory />}
+                  />
+
+                  <Route
+                    path="/inventory/category/:id"
+                    element={<CategoryDetail />}
+                  />
+
+                  <Route
+                    path="/inventory/history/return"
+                    element={<ReturnHistory />}
+                  />
+
+                  <Route
+                    path="/inventory/history/issue"
+                    element={<IssueStockHistory />}
+                  />
+                </Route>
+
+                {/* INVENTORY ISSUE AND RETURN */}
 
                 <Route
-                  path="/inventory/history"
-                  element={<StockHistory />}
-                />
+                  element={
+                    <RoleProtectedRoute
+                      allowedRoles={[
+                        "super_admin",
+                        "admin",
+                        "district",
+                      ]}
+                      fallbackPath="/dashboard"
+                    />
+                  }
+                >
+                  <Route
+                    path="/inventory/issue"
+                    element={<IssueStock />}
+                  />
 
-                <Route
-                  path="/inventory/issue"
-                  element={<IssueStock />}
-                />
+                  <Route
+                    path="/inventory/return"
+                    element={<ReturnStock />}
+                  />
+                </Route>
 
-                <Route
-                  path="/inventory/return"
-                  element={<ReturnStock />}
-                />
-
-                <Route
-                  path="/inventory/add"
-                  element={<AddStock />}
-                />
-
-                <Route
-                  path="/inventory/equipment"
-                  element={<Equipment />}
-                />
-
-                <Route
-                  path="/inventory/category/:id"
-                  element={<CategoryDetail />}
-                />
-
-                <Route
-                  path="/inventory/history/return"
-                  element={<ReturnHistory />}
-                />
-
-                <Route
-                  path="/inventory/history/issue"
-                  element={<IssueStockHistory />}
-                />
-
-                {/* Disaster Management */}
+                {/* DISASTER MANAGEMENT */}
 
                 <Route
                   path="/disaster/erss"
@@ -409,32 +469,90 @@ function App() {
                   element={<CCTNS />}
                 />
 
-                {/* Resources */}
+                {/* RESOURCES */}
 
                 <Route
                   path="/resources"
                   element={<Resources />}
                 />
+              </Route>
 
-                {/* Training */}
+              {/* MIS REPORTS: SUPER ADMIN AND ADMIN */}
 
-                <Route
-                  path="/training"
-                  element={<Training />}
-                />
-
-                {/* Reports */}
-
+              <Route
+                element={
+                  <RoleProtectedRoute
+                    allowedRoles={["super_admin", "admin"]}
+                    fallbackPath="/dashboard"
+                  />
+                }
+              >
                 <Route
                   path="/reports"
                   element={<Report />}
                 />
               </Route>
 
-              {/* =================================================
-                  SUPER ADMIN ONLY
-              ================================================= */}
+              {/* DISASTER ANALYSIS: SUPER ADMIN AND ADMIN */}
 
+              <Route
+                element={
+                  <RoleProtectedRoute
+                    allowedRoles={["super_admin", "admin"]}
+                    fallbackPath="/dashboard"
+                  />
+                }
+              >
+                <Route
+                  path="/disaster-analysis"
+                  element={<AssessmentList />}
+                />
+
+                <Route
+                  path="/disaster-analysis/create"
+                  element={<CreateAssessment />}
+                />
+
+                <Route
+                  path="/disaster-analysis/:id"
+                  element={<AssessmentDetails />}
+                />
+              </Route>
+
+              {/* TRAINING */}
+
+              <Route
+                element={
+                  <RoleProtectedRoute
+                    allowedRoles={GENERAL_ROLES}
+                    allowedUserTypes={OPERATIONAL_USER_TYPES}
+                    fallbackPath="/dashboard"
+                  />
+                }
+              >
+                <Route
+                  path="/training"
+                  element={<Training />}
+                />
+              </Route>
+
+              {/* WEATHER */}
+
+              <Route
+                element={
+                  <RoleProtectedRoute
+                    allowedRoles={["super_admin", "admin"]}
+                    fallbackPath="/pre-alerts"
+                  />
+                }
+              >
+                <Route
+                  path="/weather"
+                  element={<Weather />}
+                />
+              </Route>
+
+              {/* ADMIN ACCOUNT MANAGEMENT */}
               <Route
                 element={
                   <RoleProtectedRoute
@@ -449,10 +567,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  LOCATION MANAGEMENT
-                  super_admin + admin
-              ================================================= */}
+              {/* LOCATION MANAGEMENT: SUPER ADMIN AND ADMIN */}
 
               <Route
                 element={
@@ -478,10 +593,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  DISTRICT USERS
-                  super_admin + admin
-              ================================================= */}
+              {/* DISTRICT USER MANAGEMENT: SUPER ADMIN AND ADMIN */}
 
               <Route
                 element={
@@ -497,10 +609,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  SUBDIVISION USERS
-                  super_admin + admin + district
-              ================================================= */}
+              {/* SUBDIVISION USER MANAGEMENT */}
 
               <Route
                 element={
@@ -520,10 +629,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  BLOCK USERS
-                  super_admin + admin + district + subdivision
-              ================================================= */}
+              {/* BLOCK USER MANAGEMENT */}
 
               <Route
                 element={
@@ -544,10 +650,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  VOLUNTEER MANAGEMENT
-                  super_admin + admin + district + subdivision
-              ================================================= */}
+              {/* VOLUNTEER MANAGEMENT */}
 
               <Route
                 element={
@@ -557,6 +660,7 @@ function App() {
                       "admin",
                       "district",
                       "subdivision",
+                      "block",
                     ]}
                     fallbackPath="/dashboard"
                   />
@@ -568,10 +672,7 @@ function App() {
                 />
               </Route>
 
-              {/* =================================================
-                  NGO MANAGEMENT
-                  super_admin + admin + district + subdivision
-              ================================================= */}
+              {/* NGO MANAGEMENT */}
 
               <Route
                 element={
@@ -581,6 +682,7 @@ function App() {
                       "admin",
                       "district",
                       "subdivision",
+                      "block",
                     ]}
                     fallbackPath="/dashboard"
                   />
@@ -595,9 +697,7 @@ function App() {
             </Route>
           </Route>
 
-          {/* =====================================================
-              UNKNOWN ROUTES
-          ===================================================== */}
+          {/* UNKNOWN ROUTES */}
 
           <Route
             path="*"

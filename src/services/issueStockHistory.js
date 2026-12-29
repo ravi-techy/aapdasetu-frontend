@@ -1,7 +1,7 @@
 import { get } from "./api";
 
 export const getIssueStockHistory = () =>
-    get("/api/inventory/history/list.php");
+  get("/api/inventory/history/list.php");
 
 export const getIssueStockEquipmentTypes = () =>
-    get("/api/equipment/list.php");
+  get("/api/equipment/list.php");

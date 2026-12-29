@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { GeoJSON } from "react-leaflet";
-import booleanPointInPolygon from "@turf/boolean-point-in-polygon";
-import { point } from "@turf/helpers";
+import MapSelectionZoom from "./MapSelectionZoom";
 
 const DISTRICT_COLORS = [
   "#FDE68A",
@@ -52,21 +51,25 @@ const getDistrictColor = (districtLgd) => {
 export default function DistrictLayer({
   selectedDistrict,
   onDistrictSelect,
-  onDistrictsLoad,
+  onFeaturesLoaded,
   databaseDistricts = [],
   requireDatabaseDistrict = false,
+  zoomEnabled = true,
+  resetView = false,
+  defaultCenter,
+  defaultZoom,
 }) {
   const [geoData, setGeoData] = useState(null);
   const databaseDistrictsRef = useRef(databaseDistricts);
-  const onDistrictsLoadRef = useRef(onDistrictsLoad);
+  const selectedDistrictRef = useRef(selectedDistrict);
 
   useLayoutEffect(() => {
     databaseDistrictsRef.current = databaseDistricts;
   }, [databaseDistricts]);
 
   useLayoutEffect(() => {
-    onDistrictsLoadRef.current = onDistrictsLoad;
-  }, [onDistrictsLoad]);
+    selectedDistrictRef.current = selectedDistrict;
+  }, [selectedDistrict]);
 
   useEffect(() => {
     const loadDistricts = async () => {
@@ -79,28 +82,8 @@ export default function DistrictLayer({
 
         const data = await response.json();
         setGeoData(data);
-        onDistrictsLoadRef.current?.(
-          (data.features || [])
-            .map((feature) => {
-              const properties = feature?.properties || {};
-              const name =
-                properties.dtname ||
-                properties.district_name ||
-                properties.district ||
-                properties.name ||
-                "";
-
-              return {
-                value: properties.dist_lgd ?? name,
-                label: name,
-                id: null,
-                dist_lgd: properties.dist_lgd,
-                name,
-                properties,
-                feature,
-              };
-            })
-            .filter((district) => district.name)
+        onFeaturesLoaded?.(
+          Array.isArray(data?.features) ? data.features : []
         );
       } catch (error) {
         console.error("District GeoJSON error:", error);
@@ -108,7 +91,7 @@ export default function DistrictLayer({
     };
 
     loadDistricts();
-  }, []);
+  }, [onFeaturesLoaded]);
 
   if (!geoData) {
     return null;
@@ -119,23 +102,11 @@ export default function DistrictLayer({
 
     const districtLgd = properties.dist_lgd;
     const color = getDistrictColor(districtLgd);
+    const currentSelection = selectedDistrictRef.current;
 
-    const selectedById =
-      selectedDistrict &&
-      selectedDistrict.dist_lgd != null &&
-      String(selectedDistrict.dist_lgd) === String(districtLgd);
-    const selectedByReferencePoint =
-      selectedDistrict &&
-      Number.isFinite(Number(selectedDistrict.latitude)) &&
-      Number.isFinite(Number(selectedDistrict.longitude)) &&
-      booleanPointInPolygon(
-        point([
-          Number(selectedDistrict.longitude),
-          Number(selectedDistrict.latitude),
-        ]),
-        feature
-      );
-    const isSelected = selectedById || selectedByReferencePoint;
+    const isSelected =
+      currentSelection &&
+      String(currentSelection.dist_lgd) === String(districtLgd);
 
     return {
       color: isSelected ? "#1d4ed8" : "#739cb6",
@@ -158,9 +129,12 @@ export default function DistrictLayer({
       "Unknown District";
 
     layer.bindTooltip(districtName, {
-      sticky: true,
-      direction: "top",
-    });
+  permanent: true,
+  direction: "center",
+  className: "district-name-tooltip",
+  opacity: 1,
+  interactive: false,
+});
 
     layer.on({
       mouseover: (event) => {
@@ -218,11 +192,17 @@ export default function DistrictLayer({
         const normalizedGeoName =
           normalizeDistrictName(districtName);
 
-        const databaseDistrict = databaseDistrictsRef.current.find(
-          (district) =>
-            normalizeDistrictName(district.name) ===
-            normalizedGeoName
-        );
+        const databaseDistrict =
+          databaseDistrictsRef.current.find(
+            (district) =>
+              district.lgd_code != null &&
+              String(district.lgd_code) === String(districtLgd)
+          ) ||
+          databaseDistrictsRef.current.find(
+            (district) =>
+              normalizeDistrictName(district.name) ===
+              normalizedGeoName
+          );
 
         if (!databaseDistrict) {
           alert(
@@ -258,11 +238,28 @@ export default function DistrictLayer({
     });
   };
 
+  const selectedFeature = geoData.features?.find(
+    (feature) =>
+      selectedDistrict?.dist_lgd != null &&
+      String(feature?.properties?.dist_lgd) ===
+        String(selectedDistrict.dist_lgd)
+  );
+
   return (
-    <GeoJSON
-      data={geoData}
-      style={getFeatureStyle}
-      onEachFeature={handleEachFeature}
-    />
+    <>
+      <GeoJSON
+        data={geoData}
+        style={getFeatureStyle}
+        onEachFeature={handleEachFeature}
+      />
+      <MapSelectionZoom
+        feature={selectedFeature}
+        selectionKey={selectedDistrict?.dist_lgd ?? null}
+        enabled={zoomEnabled}
+        defaultCenter={defaultCenter}
+        defaultZoom={defaultZoom}
+        resetWhenEmpty={resetView}
+      />
+    </>
   );
 }

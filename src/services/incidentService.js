@@ -4,7 +4,7 @@ import { get, post, patch, del } from "./api";
  * Incident Service
  * Endpoints: /api/incidents/
  *
- * Incident types : "flood" | "fire" | "accident" | "earthquake" | …
+ * Incident types : "flood" | "fire" | "cyclone" | "earthquake" | …
  * Severity       : "low" | "medium" | "high" | "critical"
  * Status         : "reported" | "acknowledged" | "in_progress" | "resolved" | "closed"
  */
@@ -60,3 +60,22 @@ export const updateIncident = (id, incidentData) =>
  */
 export const deleteIncident = (id) =>
   del(`/api/incidents/delete.php?id=${id}`);
+
+/**
+ * Get task summary grouped by incident.
+ *
+ * Access scope is determined by the authenticated user:
+ * - Super Admin / Admin: All incidents
+ * - District: Own district
+ * - Subdivision / Block: Parent district
+ * - Volunteer / NGO: Own assigned tasks only
+ *
+ * @param {number|string} [incidentId] Optional incident ID filter
+ */
+export const getIncidentTaskSummary = (incidentId = null) => {
+  const params = incidentId
+    ? { incident_id: incidentId }
+    : {};
+
+  return get("/api/incidents/task-summary.php", params);
+};

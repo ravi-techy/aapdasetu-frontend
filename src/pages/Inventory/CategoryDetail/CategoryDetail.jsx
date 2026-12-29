@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
+import DownloadMenu from "../../../components/common/DownloadMenu";
 
 const CARD_COLORS = [
   { border: "border-blue-500",    bg: "bg-blue-50",    text: "text-blue-700",    badge: "bg-blue-100 text-blue-700" },
@@ -23,6 +24,23 @@ const CARD_COLORS = [
   { border: "border-violet-500",  bg: "bg-violet-50",  text: "text-violet-700",  badge: "bg-violet-100 text-violet-700" },
   { border: "border-orange-500",  bg: "bg-orange-50",  text: "text-orange-700",  badge: "bg-orange-100 text-orange-700" },
 ];
+
+const getExpiryDate = (item) => {
+  if (item?.expiry_date) return String(item.expiry_date).slice(0, 10);
+  if (!item?.purchase_date) return "";
+
+  const [year, month, day] = String(item.purchase_date)
+    .slice(0, 10)
+    .split("-")
+    .map(Number);
+  const expiry = new Date(year, month - 1, day + 30);
+
+  return [
+    expiry.getFullYear(),
+    String(expiry.getMonth() + 1).padStart(2, "0"),
+    String(expiry.getDate()).padStart(2, "0"),
+  ].join("-");
+};
 
 function CategoryDetail() {
   const { id } = useParams();
@@ -164,6 +182,7 @@ function CategoryDetail() {
                 <span className="text-sm font-normal text-slate-500">({filteredItems.length})</span>
               )}
             </h2>
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
             <div className="relative w-full sm:w-72">
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -173,6 +192,13 @@ function CategoryDetail() {
                 placeholder="Search items…"
                 className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
               />
+            </div>
+            <DownloadMenu
+              records={filteredItems}
+              title={`${category?.equipment_type ?? "Category"} Inventory`}
+              disabled={loading}
+              onError={(err) => setError(err.message || "Failed to download category inventory.")}
+            />
             </div>
           </div>
 
@@ -202,7 +228,8 @@ function CategoryDetail() {
                     const invId = item.id ?? item.inventory_id;
                     const isExpanded = expandedItem === invId;
                     const itemHistory = historyForItem(invId);
-                    const isExpired = item.expiry_date && new Date(item.expiry_date) < new Date();
+                    const expiryDate = getExpiryDate(item);
+                    const isExpired = expiryDate && new Date(expiryDate) < new Date();
 
                     return (
                       <React.Fragment key={invId}>
@@ -213,10 +240,10 @@ function CategoryDetail() {
                           <td className="px-5 py-3 text-right font-semibold text-slate-800">{item.quantity}</td>
                           <td className="px-5 py-3 text-slate-500">{item.purchase_date || "—"}</td>
                           <td className="px-5 py-3">
-                            {item.expiry_date ? (
+                            {expiryDate ? (
                               <span className={`flex items-center gap-1 text-xs font-medium ${isExpired ? "text-red-600" : "text-slate-500"}`}>
                                 {isExpired && <AlertTriangle size={12} />}
-                                {item.expiry_date}
+                                {expiryDate}
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>

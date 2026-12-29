@@ -29,6 +29,13 @@ export const MAP_STYLES = {
             fillColor: "#22c55e",
             fillOpacity: 0.30,
         },
+
+        selected: {
+            color: "#6d28d9",
+            weight: 4,
+            fillColor: "#a78bfa",
+            fillOpacity: 0.4,
+        },
     },
 
     block: {
@@ -44,6 +51,13 @@ export const MAP_STYLES = {
             weight: 3,
             fillColor: "#f97316",
             fillOpacity: 0.30,
+        },
+
+        selected: {
+            color: "#7c2d12",
+            weight: 4,
+            fillColor: "#fb923c",
+            fillOpacity: 0.45,
         },
     },
 };

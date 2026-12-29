@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef } from "react";
 import { GeoJSON } from "react-leaflet";
 
 import {
@@ -7,9 +8,8 @@ import {
 
 import useGeoJSONData from "../../hooks/useGEOJsonData";
 
-import { attachHoverEvents } from "../../utils/leaflet";
-
 import { MAP_STYLES } from "../../constants/mapStyles";
+import MapSelectionZoom from "./MapSelectionZoom";
 
 
 export default function SubdivisionLayer({
@@ -20,11 +20,19 @@ export default function SubdivisionLayer({
     databaseSubdivisions = [],
 
     onSubdivisionSelect,
+    onFeaturesLoaded,
 
     requireDatabaseDistrict = true,
-
     requireDatabaseSubdivision = false,
+    selectedSubdivision = null,
+    zoomEnabled = true,
+    zoomKey,
 }) {
+    const selectedSubdivisionRef = useRef(selectedSubdivision);
+
+    useEffect(() => {
+        selectedSubdivisionRef.current = selectedSubdivision;
+    }, [selectedSubdivision]);
 
     /*
      * -------------------------------------------------------
@@ -40,6 +48,21 @@ export default function SubdivisionLayer({
         "/gis/subdivisions.geojson",
         "Subdivision"
     );
+
+    const selectedDistrictGeoId = selectedDistrict?.dist_lgd;
+    const filteredData = useMemo(
+        () =>
+            selectedDistrictGeoId == null
+                ? null
+                : filterFeaturesByDistrict(subdivisionData, {
+                      dist_lgd: selectedDistrictGeoId,
+                  }),
+        [selectedDistrictGeoId, subdivisionData]
+    );
+
+    useEffect(() => {
+        onFeaturesLoaded?.(filteredData?.features || []);
+    }, [filteredData, onFeaturesLoaded]);
 
 
     /*
@@ -98,13 +121,6 @@ export default function SubdivisionLayer({
      *
      * NOT selectedDistrict.id
      */
-
-    const filteredData =
-        filterFeaturesByDistrict(
-            subdivisionData,
-            selectedDistrict
-        );
-
 
     /*
      * -------------------------------------------------------
@@ -200,6 +216,11 @@ export default function SubdivisionLayer({
                             selectedDistrict.id
                         );
 
+                    const sameGeoJsonId =
+                        item.geojson_id != null &&
+                        String(item.geojson_id) ===
+                            String(subdivisionLgd);
+
 
                     const sameName =
                         String(
@@ -216,7 +237,7 @@ export default function SubdivisionLayer({
 
                     return (
                         sameDistrict &&
-                        sameName
+                        (sameGeoJsonId || sameName)
                     );
                 }
             );
@@ -228,13 +249,13 @@ export default function SubdivisionLayer({
          * -----------------------------------------------------
          */
 
-        layer.bindTooltip(
-            subdivisionName,
-            {
-                sticky: true,
-                direction: "top",
-            }
-        );
+        // layer.bindTooltip(
+        //     subdivisionName,
+        //     {
+        //         sticky: true,
+        //         direction: "top",
+        //     }
+        // );
 
 
         /*
@@ -243,11 +264,28 @@ export default function SubdivisionLayer({
          * -----------------------------------------------------
          */
 
-        attachHoverEvents(
-            layer,
-            MAP_STYLES.subdivision.normal,
-            MAP_STYLES.subdivision.hover
-        );
+        layer.on({
+            mouseover: (event) => {
+                event.target.setStyle(
+                    MAP_STYLES.subdivision.hover
+                );
+                event.target.bringToFront();
+            },
+            mouseout: (event) => {
+                const currentSelectedId =
+                    selectedSubdivisionRef.current?.subdivision_lgd ??
+                    selectedSubdivisionRef.current?.geojson_id;
+                const isSelected =
+                    currentSelectedId != null &&
+                    String(currentSelectedId) === String(subdivisionLgd);
+
+                event.target.setStyle(
+                    isSelected
+                        ? MAP_STYLES.subdivision.selected
+                        : MAP_STYLES.subdivision.normal
+                );
+            },
+        });
 
 
         /*
@@ -477,6 +515,21 @@ export default function SubdivisionLayer({
         return null;
     }
 
+    const selectedGeoJsonId =
+        selectedSubdivision?.subdivision_lgd ??
+        selectedSubdivision?.geojson_id;
+    const selectedFeature = filteredData.features.find(
+        (feature) =>
+            selectedGeoJsonId != null &&
+            String(
+                feature?.properties?.subdivision_id ??
+                    feature?.properties?.subdist_lgd ??
+                    feature?.properties?.subdt_lgd ??
+                    feature?.properties?.subdist_code ??
+                    feature?.properties?.subdist_id
+            ) === String(selectedGeoJsonId)
+    );
+
 
     /*
      * -------------------------------------------------------
@@ -485,17 +538,36 @@ export default function SubdivisionLayer({
      */
 
     return (
-        <GeoJSON
-            key={
-                `subdivision-${selectedDistrict.dist_lgd}`
-            }
-            data={filteredData}
-            style={
-                MAP_STYLES.subdivision.normal
-            }
-            onEachFeature={
-                onEachSubdivision
-            }
-        />
+        <>
+            <GeoJSON
+                key={
+                    `subdivision-${selectedDistrict.dist_lgd}`
+                }
+                data={filteredData}
+                style={(feature) => {
+                    const featureId =
+                        feature?.properties?.subdivision_id ??
+                        feature?.properties?.subdist_lgd ??
+                        feature?.properties?.subdt_lgd ??
+                        feature?.properties?.subdist_code ??
+                        feature?.properties?.subdist_id;
+                    const isSelected =
+                        selectedGeoJsonId != null &&
+                        String(featureId) === String(selectedGeoJsonId);
+
+                    return isSelected
+                        ? MAP_STYLES.subdivision.selected
+                        : MAP_STYLES.subdivision.normal;
+                }}
+                onEachFeature={
+                    onEachSubdivision
+                }
+            />
+            <MapSelectionZoom
+                feature={selectedFeature}
+                selectionKey={zoomKey ?? selectedGeoJsonId ?? null}
+                enabled={zoomEnabled}
+            />
+        </>
     );
 }

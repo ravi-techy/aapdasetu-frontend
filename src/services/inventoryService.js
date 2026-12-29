@@ -63,6 +63,23 @@ export const getInventoryOverview = () =>
   get("/api/inventory/overview.php");
 
 /**
+ * Get stock overview for the authenticated district user.
+ *
+ * Endpoint: /api/inventory/district-overview.php
+ *
+ * Returns:
+ *   summary
+ *   equipment_breakdown
+ *   recent_issues
+ *   recent_returns
+ *
+ * District ID is identified by the backend using the
+ * authenticated user's account. Do not pass district_id.
+ */
+export const getDistrictInventoryOverview = () =>
+  get("/api/inventory/district_overview.php");
+
+/**
  * Update an inventory item by ID.
  * @param {number|string} id
  * @param {{
@@ -92,5 +109,5 @@ export const deleteInventoryItem = (id) =>
 * Get district-wise inventory data for the dashboard chart.
 * Endpoint: /api/inventory/chart.php
   */
-  export const getInventoryChartData = () =>
+export const getInventoryChartData = () =>
   get("/api/inventory/chart.php");
